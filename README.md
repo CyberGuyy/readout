@@ -1,41 +1,113 @@
-# Readout and Dive Radio
+# Readout
 
-Two Mac apps that share one voice.
+Press **Option + R** and Readout reads the message in front of you aloud, marking each word as it goes. Follow along in the floating player or switch apps and keep listening.
 
-![Readout](assets/player.png)
+![Readout player showing the word being spoken and the playback controls](assets/player.png)
 
-**Readout** reads the message in front of you out loud. Press ⌥R in any app, or click its icon in the menu bar. It finds the agent's latest reply (or the text you selected), says it, and marks each word on screen as it goes. Press again to pause.
+Select a passage to hear just that part. Otherwise Readout looks for the latest visible reply in a chat, or an older one if you’ve scrolled back and it fills the window. Elsewhere it looks for the main text of the window.
 
-**Dive Radio** is a small window where OpenAI Skydive speaks to you, takes notes and makes files. ⌥S goes to its box. Notes and files land in `~/Dive Radio`.
+Press **Option + R** again to pause. Click a section of the progress bar to hear it again.
 
-Only one of them talks at a time: when one starts, the other pauses and then carries on.
+**Dive Radio** is a small window where OpenAI’s Skydive can type to speak to you, take notes and write files.
 
-## Build
+Both apps live in the Mac menu bar. Each works on its own without an API key. When one speaks, the other pauses and then carries on.
+
+## Build and install
+
+There’s no prebuilt download. You need macOS 26 or later, Xcode at `/Applications/Xcode.app` with Swift 6.2 or later, and internet access for the first build. FluidAudio warns that the default voice can crash on macOS 26.4 and 26.5, and that 26.6 fixes it.
+
+`./build.sh` **replaces both apps in `~/Applications`** and restarts any that were running. To install just one, use `./build.sh readout` or `./build.sh radio`.
 
 ```sh
-./build.sh                # build and install both in ~/Applications
-./build.sh readout        # or just one: readout, radio
-./build.sh test           # silent checks, about a minute
-OFFLINE=1 ./build.sh test # the same without spending ElevenLabs credits
+git clone https://github.com/CyberGuyy/readout.git
+cd readout
+./build.sh
+open ~/Applications/Readout.app
 ```
 
-Needs Xcode and macOS 26. The first build fetches the free on-device voice library into `vendor/`.
+The first build downloads FluidAudio into `vendor/` and creates a local signing certificate in `signing/`. Keep `signing/` private and in place so Readout keeps its Accessibility permission across builds.
 
-Readout needs Accessibility permission to see text, and Screen Recording only for apps that hide theirs.
+### First read
 
-## Voices
+1. In Readout’s **Settings → General**, click **Turn on** beside **Accessibility**. Allow Readout in System Settings so it can find text, selections and word positions in other apps.
+2. Select a sentence on this page and press **Option + R** or click Readout in the menu bar.
+3. If an app hides its text, you can turn on **Screen Recording** in the same settings. Readout recognises text from a picture of that window. The picture stays on your Mac.
 
-- **Kokoro**: free, runs on this Mac, English only.
-- **ElevenLabs**: uses `ELEVENLABS_API_KEY` from `~/.config/mythic/mythic.env`.
-- **Grok**: add an xAI key in Readout's settings. It's kept in the Keychain.
-- **The Mac's own voice**: the fallback, and the one for other languages without a key.
+Readout can also mark words in the original window if the app tells it where they are. Some apps only give it the paragraph. For selections and text recognised from pictures, follow along in the player. Change the marker in the original window or turn it off in **Settings → Follow along**.
 
-## Where things are
+Readout reads up to 20,000 characters at a time. It shortens links and file paths and announces long code blocks without reading them line by line.
 
-| | |
-|---|---|
-| `Sources/VoiceCore` | Shared: player, voices, wording, word timings, shortcut, controls |
-| `Sources/Readout` | Finding what to read, the on-screen marker, the player strip |
-| `Sources/DiveRadio` | The window, notes, files, Skydive's instructions |
-| `assets` | Code that draws the two app icons |
-| `signing` | The local certificate. Not in Git |
+## Dive Radio
+
+Open `~/Applications/Dive Radio.app`, press **Option + S**, type a sentence and press **Return** to hear it.
+
+| Type and press Return | What happens |
+| --- | --- |
+| `/note Buy oat milk` | Adds the time and note to today’s Markdown file in `~/Dive Radio/Notes`. |
+| `/file Packing list.md` | Opens a file in `~/Dive Radio/Files`. Each Return saves another line. |
+| `/done` on a line of its own | Finishes the file and returns to speech. |
+| `/stop` | Stops the voice. |
+
+Skydive is an agent in the ChatGPT app that can use your keyboard. To teach it these commands, click **Copy instructions** in Dive Radio’s **Settings → Skydive**. Paste them into **Skydive settings → Custom instructions → Edit** in ChatGPT.
+
+## Voices and privacy
+
+Right-click either menu bar icon and open **Settings → Voice**. Dive Radio starts with Readout’s voice unless you choose another. If an online voice fails, both apps try Kokoro and then the Mac’s voice.
+
+| Voice | Where the text goes |
+| --- | --- |
+| **Kokoro** (default) | Stays on your Mac. FluidAudio downloads the model and voice files as needed. All eight voices here are English only. |
+| **Mac voice** | Goes to the local macOS speech synthesiser. For other languages, choose **Mac voice** under **Backup**. It looks for a matching installed voice. |
+| **ElevenLabs** | ElevenLabs gets each passage plus up to 300 characters from each neighbouring passage for context. |
+| **Grok** | xAI gets each passage without the extra context. |
+
+Online voices can cost credits, even for previews. Requests include your API key, voice choice and speed. Both apps prepare up to three passages ahead, so you can be charged for words you never hear.
+
+Dive Radio reads notes aloud by default. It also announces the file name and line count when you finish a file. An online voice receives those words too. Saving a file doesn’t send its contents to the voice provider.
+
+### ElevenLabs
+
+Both apps read the key only from `~/.config/mythic/mythic.env`. Create or edit it in Terminal.
+
+```sh
+mkdir -p ~/.config/mythic
+touch ~/.config/mythic/mythic.env
+chmod 600 ~/.config/mythic/mythic.env
+nano ~/.config/mythic/mythic.env
+```
+
+Add or update this line with your key.
+
+```text
+ELEVENLABS_API_KEY=your_key_here
+```
+
+Press **Control + O**, **Return**, then **Control + X**. Quit and reopen the apps. With a key present, **Settings → Voice** fetches your voice list from ElevenLabs.
+
+### Grok
+
+In Readout’s **Settings → General → Grok voices**, paste an xAI key and click **Save**. Readout checks it with xAI and stores it in Keychain. Choose a Grok voice under **Voice**.
+
+## Layout
+
+Two SwiftUI and AppKit apps share one Swift package.
+
+```text
+Sources/Readout/    Text selection, screen reading, word marker and player
+Sources/DiveRadio/  Window, notes, files and instructions for Skydive
+Sources/VoiceCore/  Shared voices, pronunciation, timing, playback and controls
+assets/             Player screenshot, app icons and icon drawing code
+```
+
+## Checks
+
+```sh
+./build.sh test            # both apps, with audio muted
+./build.sh test readout    # Readout only
+./build.sh test radio      # Dive Radio only
+OFFLINE=1 ./build.sh test  # simulate ElevenLabs speech
+```
+
+Checks leave the installed apps alone. They skip the full Readout app check unless it has Accessibility access and T3 Code is open on a conversation with nothing selected.
+
+Regular checks can spend ElevenLabs credits. `OFFLINE=1` replaces only the ElevenLabs speech stream. Some Readout checks still expect a key in the file. Dive Radio checks can still use Grok if Readout has a Grok voice selected.
