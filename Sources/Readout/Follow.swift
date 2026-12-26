@@ -1,45 +1,12 @@
 // The marker that sits on the word being spoken, in the app being read, and keeps it in view.
 import AppKit
 import ApplicationServices
+import VoiceCore
 
 /// A word on screen: which text element it's in, and where in that element's text.
 struct Spot: Equatable { let element: AXUIElement; let range: NSRange }
 
-// MARK: - Matching what's said to what's written
-
-enum Match {
-    /// Words as separated by spaces, with where each starts.
-    static func words(_ s: String) -> [(text: Substring, range: Range<String.Index>)] {
-        s.split(whereSeparator: \.isWhitespace).map { ($0, $0.startIndex..<$0.endIndex) }
-    }
-    private static func bare(_ s: some StringProtocol) -> String { String(s.lowercased().unicodeScalars.filter { $0.properties.isAlphabetic || $0.properties.numericType != nil }) }
-
-    /// For each word in `a`, its partner in `b`: the best in-order pairing, since cleaning up text
-    /// for speech drops, adds and shortens words ("/Users/x/main.swift" is said as "main.swift").
-    static func pair(_ a: [Substring], _ b: [Substring]) -> [Int?] {
-        let x = a.map(bare), y = b.map(bare), n = x.count, m = y.count
-        guard n > 0, m > 0, n * m < 2_000_000 else { return Array(repeating: nil, count: n) }
-        func score(_ i: Int, _ j: Int) -> Int32 {
-            if x[i].isEmpty || y[j].isEmpty { return 0 }
-            if x[i] == y[j] { return 4 }
-            return min(x[i].count, y[j].count) > 1 && (x[i].contains(y[j]) || y[j].contains(x[i])) ? 3 : 0
-        }
-        var best = [Int32](repeating: 0, count: (n + 1) * (m + 1))
-        for i in stride(from: n - 1, through: 0, by: -1) {
-            for j in stride(from: m - 1, through: 0, by: -1) {
-                let s = score(i, j)
-                best[i * (m + 1) + j] = max(best[(i + 1) * (m + 1) + j], best[i * (m + 1) + j + 1], s > 0 ? s + best[(i + 1) * (m + 1) + j + 1] : 0)
-            }
-        }
-        var out = [Int?](repeating: nil, count: n), i = 0, j = 0
-        while i < n, j < m {
-            let here = best[i * (m + 1) + j], s = score(i, j)
-            if s > 0, here == s + best[(i + 1) * (m + 1) + j + 1] { out[i] = j; i += 1; j += 1 }
-            else if here == best[(i + 1) * (m + 1) + j] { i += 1 } else { j += 1 }
-        }
-        return out
-    }
-
+extension Match {
     /// Where each spoken word sits on screen. Words that were added for speech stay on the one before.
     static func spots(_ spoken: String, _ pieces: [Piece]) -> [Spot?] {
         let said = words(spoken).map(\.text)
@@ -57,60 +24,6 @@ enum Match {
     }
 }
 
-// MARK: - When each word is said
-
-enum Timing {
-    /// Start of each word in seconds, judged by length and punctuation, for voices that don't report it.
-    static func guess(_ text: String, _ seconds: Double) -> [Double] {
-        var at = 0.0, starts: [Double] = []
-        for w in Match.words(text) {
-            starts.append(at)
-            at += Double(w.text.count) + 1 + (".!?:".contains(w.text.last!) ? 5 : ",;".contains(w.text.last!) ? 2 : 0)
-        }
-        return starts.map { $0 / max(at, 1) * seconds }
-    }
-
-    /// Carries timings from the words as spoken ("ninety nine percent") back to the words as written ("99%").
-    static func carry(_ written: String, _ spoken: String, _ times: [Double]) -> [Double]? {
-        let a = Match.words(written).map(\.text), b = Match.words(spoken).map(\.text)
-        guard !times.isEmpty, times.count == b.count else { return nil }
-        var next = 0
-        return Match.pair(a, b).map { hit in
-            let k = min(hit ?? next, times.count - 1)
-            next = k + 1
-            return times[k]
-        }
-    }
-
-    /// ElevenLabs reports a start time for every character it was sent.
-    static func letters(_ text: String, _ characters: [String], _ starts: [Double]) -> [Double]? {
-        guard characters.count == starts.count, characters.joined() == text else { return nil }
-        var at: [Double] = []
-        for (c, s) in zip(characters, starts) { at += Array(repeating: s, count: c.unicodeScalars.count) }
-        return Match.words(text).map { at[text.unicodeScalars.distance(from: text.startIndex, to: $0.range.lowerBound)] }
-    }
-
-    /// Kokoro reports how long each sound lasts. Sounds are grouped into words by the gaps between them.
-    static func sounds(_ text: String, normalized: String?, ids: [Int32], durations: [Int32], seconds: Double) -> [Double]? {
-        let total = durations.reduce(0) { $0 + Int($1) }, space: Int32 = 16   // 1 to 15 are punctuation, 0 marks the ends
-        guard ids.count == durations.count, total > 0 else { return nil }
-        var starts: [Double] = [], inside = false, at = 0
-        for (id, d) in zip(ids, durations) {
-            if id == space || id == 0 { inside = false } else if id > space, !inside { starts.append(Double(at) / Double(total) * seconds); inside = true }
-            at += Int(d)
-        }
-        // "$15" is spoken as "fifteen dollars", so go through the spelled-out text.
-        let said = Match.words(text).map(\.text), full = Match.words(normalized ?? text).map(\.text)
-        guard !starts.isEmpty, !full.isEmpty else { return nil }
-        var next = 0
-        return Match.pair(said, full).map { hit in
-            let k = min(hit ?? next, full.count - 1)
-            next = k + 1
-            return starts[min(starts.count - 1, starts.count == full.count ? k : k * starts.count / full.count)]
-        }
-    }
-}
-
 // MARK: - The marker
 
 /// The sentence being read, as places on screen, and which of its words is being said.
@@ -124,9 +37,10 @@ struct Cue { let words: [Spot]; let at: Int; let paused: Bool; var spot: Spot { 
     private let panel: NSPanel, marker = MarkerLayer()
     private let queue = DispatchQueue(label: "readout.follow", qos: .userInteractive)
     private var busy = false, round = 0
-    private var following = true            // false once David scrolls away, until the words are back in view
+    private var following = true            // false once you scroll away, until the words are back in view
     private var scrolledTo: AXUIElement?
-    private(set) var rect: CGRect?          // where the marker is, for the checks
+    private(set) var rect: CGRect?          // where the marker is, and on which word, for the checks
+    private(set) var spot: Spot?
     var anywhere = false                    // checks run without the app in front
     var style: MarkerStyle?                 // checks step through all of them
 
@@ -159,9 +73,9 @@ struct Cue { let words: [Spot]; let at: Int; let paused: Bool; var spot: Spot { 
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 self.busy = false
                 guard now == self.round else { return }
-                if let found { self.following = true; self.scrolledTo = nil; self.draw(found, style) } else {
+                if let found { self.following = true; self.scrolledTo = nil; self.spot = cue.spot; self.draw(found, style) } else {
                     self.rect = nil; self.marker.clear()
-                    // One nudge per paragraph, and never against David's own scrolling.
+                    // One nudge per paragraph, and never against your own scrolling.
                     if self.following, !cue.paused, self.scrolledTo.map({ !CFEqual($0, cue.spot.element) }) ?? true {
                         self.scrolledTo = cue.spot.element
                         self.queue.async { AXUIElementPerformAction(cue.spot.element, "AXScrollToVisible" as CFString) }

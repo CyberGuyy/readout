@@ -1,12 +1,12 @@
-// Every voice Readout can use: Kokoro (free, on this Mac), ElevenLabs (David's plan), Grok (optional key),
+// Every voice the two apps can use: Kokoro (free, on this Mac), ElevenLabs (optional key), Grok (optional key),
 // and the built-in Mac voice as a safety net.
 import AVFoundation
 import FluidAudio
 import NaturalLanguage
 import Security
 
-struct Voice: Identifiable, Hashable, Codable {
-    enum Engine: String, Codable, CaseIterable {
+package struct Voice: Identifiable, Hashable, Codable {
+    package enum Engine: String, Codable, CaseIterable {
         case kokoro, eleven, grok, mac
         /// Speeds the engine can speak at itself. Anything beyond is stretched during playback.
         var speeds: ClosedRange<Double> {
@@ -17,32 +17,33 @@ struct Voice: Identifiable, Hashable, Codable {
             case .mac: 1...1
             }
         }
-        var name: String { switch self { case .kokoro: "Kokoro"; case .eleven: "ElevenLabs"; case .grok: "Grok"; case .mac: "The Mac's voice" } }
+        package var name: String { switch self { case .kokoro: "Kokoro"; case .eleven: "ElevenLabs"; case .grok: "Grok"; case .mac: "The Mac's voice" } }
     }
-    let engine: Engine, key: String, name: String, note: String
-    var id: String { "\(engine.rawValue):\(key)" }
+    package let engine: Engine, key: String, name: String, note: String
+    package init(engine: Engine, key: String, name: String, note: String) { self.engine = engine; self.key = key; self.name = name; self.note = note }
+    package var id: String { "\(engine.rawValue):\(key)" }
     /// The voices that stayed easy to understand on Eleven v4 Turbo, fast and in noise. It costs the same as Flash.
     /// The rest came out worse or weren't compared on both, so they stay on Flash.
-    static let river = "SAz9YHcvj6GT2YYXdXww", sarah = "EXAVITQu4vr4xnSDxMaL", bill = "pqHfZKP75CvOlQylNhV4", adam = "pNInz6obpgDQGcFmaJgB", george = "JBFqnCBsd6RMkjVDRZzb"
-    var turbo: Bool { engine == .eleven && [Self.river, Self.sarah, Self.bill, Self.adam, Self.george].contains(key) }
+    package static let river = "SAz9YHcvj6GT2YYXdXww", sarah = "EXAVITQu4vr4xnSDxMaL", bill = "pqHfZKP75CvOlQylNhV4", adam = "pNInz6obpgDQGcFmaJgB", george = "JBFqnCBsd6RMkjVDRZzb"
+    package var turbo: Bool { engine == .eleven && [Self.river, Self.sarah, Self.bill, Self.adam, Self.george].contains(key) }
     /// v4 Turbo accepts a speed but ignores it, so the player does all of the speeding up.
     var speeds: ClosedRange<Double> { turbo ? 1...1 : engine.speeds }
 
-    static let kokoro: [Voice] = [
+    package static let kokoro: [Voice] = [
         ("bm_george", "George", "British, measured"), ("am_michael", "Michael", "American, calm"), ("bm_fable", "Fable", "British, storyteller"),
         ("am_fenrir", "Fenrir", "American, deeper"), ("am_puck", "Puck", "American, lively"), ("af_heart", "Heart", "American, warm"),
         ("af_bella", "Bella", "American, expressive"), ("bf_emma", "Emma", "British, clear"),
     ].map { Voice(engine: .kokoro, key: $0.0, name: $0.1, note: $0.2) }
-    static let grok: [Voice] = ["lux", "altair", "ara", "atlas", "carina", "castor", "celeste", "cosmo", "eve", "helios", "helix", "iris", "kepler",
+    package static let grok: [Voice] = ["lux", "altair", "ara", "atlas", "carina", "castor", "celeste", "cosmo", "eve", "helios", "helix", "iris", "kepler",
                                 "leo", "lumen", "luna", "naksh", "orion", "perseus", "rex", "rigel", "sal", "sirius", "ursa", "zagan", "zenith"]
         .map { Voice(engine: .grok, key: $0, name: $0.capitalized, note: $0 == "lux" ? "Your usual in Grok" : "") }
-    static let mac = Voice(engine: .mac, key: "system", name: "Mac voice", note: "Robotic, always works")
-    static let standard = kokoro[0]
+    package static let mac = Voice(engine: .mac, key: "system", name: "Mac voice", note: "Robotic, always works")
+    package static let standard = kokoro[0]
 }
 
-enum VoiceError: LocalizedError {
+package enum VoiceError: LocalizedError {
     case rejectedKey(String), noCredit(String), busy(String, Int), noAudio(String), onlyEnglish
-    var errorDescription: String? {
+    package var errorDescription: String? {
         switch self {
         case .rejectedKey(let n): "\(n) didn't accept the key"
         case .noCredit(let n): "\(n) is out of credit"
@@ -53,9 +54,9 @@ enum VoiceError: LocalizedError {
     }
 }
 
-let audioFormat = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)!
+package let audioFormat = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)!
 
-func pcm16(_ data: Data) -> AVAudioPCMBuffer? {
+package func pcm16(_ data: Data) -> AVAudioPCMBuffer? {
     let n = data.count / 2
     guard n > 200, let b = AVAudioPCMBuffer(pcmFormat: audioFormat, frameCapacity: AVAudioFrameCount(n)) else { return nil }
     b.frameLength = AVAudioFrameCount(n)
@@ -68,14 +69,14 @@ func pcm16(_ data: Data) -> AVAudioPCMBuffer? {
 
 // MARK: - Kokoro, on this Mac
 
-actor Kokoro {
-    static let shared = Kokoro()
+package actor Kokoro {
+    package static let shared = Kokoro()
     private var manager: KokoroAneManager?
     private var loading: Task<KokoroAneManager, Error>?
     private var idle: Task<Void, Never>?
 
     /// Loads the voice, downloading it the first time. It's let go after ten quiet minutes to give the memory back.
-    @discardableResult func ready() async throws -> KokoroAneManager {
+    @discardableResult package func ready() async throws -> KokoroAneManager {
         idle?.cancel()
         defer {
             idle = Task { [weak self] in
@@ -94,7 +95,7 @@ actor Kokoro {
     }
     private func unload() async { await manager?.cleanup(); manager = nil }
 
-    func speak(_ text: String, voice: String, speed: Double) async throws -> (buffer: AVAudioPCMBuffer, times: [Double]?) {
+    package func speak(_ text: String, voice: String, speed: Double) async throws -> (buffer: AVAudioPCMBuffer, times: [Double]?) {
         let letters = text.unicodeScalars.filter(\.properties.isAlphabetic)
         guard letters.filter({ $0.value > 0x24F }).count * 3 < max(1, letters.count) else { throw VoiceError.onlyEnglish }
         let r = try await ready().synthesizeDetailed(text: text, voice: voice, speed: Float(speed)), n = r.samples.count
@@ -133,9 +134,9 @@ private func request(_ url: String, _ headers: [String: String], _ body: [String
     return r
 }
 
-enum Eleven {
+package enum Eleven {
     /// Borrowed from Mythic's settings file at launch, never copied anywhere.
-    static let key: String? = {
+    package static let key: String? = {
         let file = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".config/mythic/mythic.env")
         guard let s = try? String(contentsOf: file, encoding: .utf8) else { return nil }
         for line in s.components(separatedBy: .newlines) {
@@ -155,14 +156,14 @@ enum Eleven {
         return list.compactMap { v -> (Bool, Voice)? in
             guard let id = v["voice_id"] as? String, let full = v["name"] as? String else { return nil }
             let parts = full.components(separatedBy: " - "), mine = v["category"] as? String != "premade"
-            let note = id == Voice.bill ? "Clearest in testing, crisp and deeper" : id == Voice.river ? "Very clear, light and relaxed" : parts.count > 1 ? parts.dropFirst().joined(separator: " ") : (mine ? "Your own voice" : "")
+            let note = id == Voice.bill ? "Clearest, crisp and deeper" : id == Voice.river ? "Very clear, light and relaxed" : parts.count > 1 ? parts.dropFirst().joined(separator: " ") : (mine ? "Your own voice" : "")
             return (mine, Voice(engine: .eleven, key: id, name: parts[0], note: note))
         }.sorted { ($0.1.key == Voice.bill ? 0 : $0.1.key == Voice.river ? 1 : $0.0 ? 2 : 3, $0.1.name) < ($1.1.key == Voice.bill ? 0 : $1.1.key == Voice.river ? 1 : $1.0 ? 2 : 3, $1.1.name) }.map(\.1)
     }
 
     /// `before` and `after` are the neighbouring lines. They aren't spoken or charged for; they tell the voice
     /// that a short heading or bullet belongs to something bigger, so it keeps the right tone.
-    static func speak(_ text: String, voice: String, turbo: Bool, speed: Double, before: String?, after: String?) async throws -> (AVAudioPCMBuffer, times: [Double]?, credits: Int) {
+    package static func speak(_ text: String, voice: String, turbo: Bool, speed: Double, before: String?, after: String?) async throws -> (AVAudioPCMBuffer, times: [Double]?, credits: Int) {
         guard let key else { throw VoiceError.rejectedKey("ElevenLabs") }
         var body: [String: Any] = ["text": text, "model_id": turbo ? "eleven_v4_turbo" : "eleven_flash_v2_5", "voice_settings": ["speed": speed, "stability": 0.5, "similarity_boost": 0.75]]
         body["previous_text"] = before.map { String($0.suffix(300)) }
@@ -176,23 +177,23 @@ enum Eleven {
     }
 }
 
-enum Grok {
+package enum Grok {
     // xAI's docs now show api.grok.com, but it never answers from this Mac's network; api.x.ai does.
     static let host = "https://api.x.ai/v1/tts"
     private static let item: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                               kSecAttrService as String: "local.readout.app", kSecAttrAccount as String: "xai-api-key"]
-    static var key: String? = {
+    package private(set) static var key: String? = {
         var q = item, out: AnyObject?
         q[kSecReturnData as String] = true
         guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
         return String(data: d, encoding: .utf8)
     }()
-    static func save(_ k: String?) {
+    package static func save(_ k: String?) {
         SecItemDelete(item as CFDictionary)
         if let k { var q = item; q[kSecValueData as String] = Data(k.utf8); SecItemAdd(q as CFDictionary, nil) }
         key = k
     }
-    static func check(_ key: String) async throws { _ = try await send(try request(host + "/voices", ["Authorization": "Bearer \(key)"]), "Grok") }
+    package static func check(_ key: String) async throws { _ = try await send(try request(host + "/voices", ["Authorization": "Bearer \(key)"]), "Grok") }
 
     static func speak(_ text: String, voice: String, speed: Double) async throws -> AVAudioPCMBuffer {
         guard let key else { throw VoiceError.rejectedKey("Grok") }
@@ -210,7 +211,7 @@ enum Grok {
 
 // MARK: - The Mac's own voice
 
-@MainActor enum MacVoice {
+@MainActor package enum MacVoice {
     private static let synth = AVSpeechSynthesizer()   // must outlive the call, or it goes silent halfway
     private static var queue: Task<AVAudioPCMBuffer, Error>?
 
@@ -223,7 +224,7 @@ enum Grok {
             .max { score($0) < score($1) } ?? AVSpeechSynthesisVoice(language: "en-GB")
     }
 
-    static func speak(_ text: String) async throws -> AVAudioPCMBuffer {
+    package static func speak(_ text: String) async throws -> AVAudioPCMBuffer {
         let before = queue
         let t = Task { _ = try? await before?.value; return try await render(text) }
         queue = t

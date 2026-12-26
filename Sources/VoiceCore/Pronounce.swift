@@ -4,7 +4,7 @@
 import FluidAudio
 import Foundation
 
-enum Pronounce {
+package enum Pronounce {
     private static let ordinals = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth", "Ninth", "Tenth"]
     private static let units: [(String, String)] = [
         ("KB/s", "kilobytes per second"), ("MB/s", "megabytes per second"), ("GB/s", "gigabytes per second"),
@@ -13,7 +13,7 @@ enum Pronounce {
         ("fps", "frames per second"), ("k|K", "thousand"), ("M", "million"), ("bn|B", "billion"),
     ]
 
-    static func text(_ written: String) -> String {
+    package static func text(_ written: String) -> String {
         var s = written
         func sub(_ pattern: String, _ with: String) { s = s.replacingOccurrences(of: pattern, with: with, options: .regularExpression) }
         let letters = s.unicodeScalars.filter(\.properties.isAlphabetic)

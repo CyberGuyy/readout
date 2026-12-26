@@ -1,16 +1,16 @@
 // Works out when each word is said, so the window can mark it.
 import Foundation
 
-enum Match {
+package enum Match {
     /// Words as separated by spaces, with where each starts.
-    static func words(_ s: String) -> [(text: Substring, range: Range<String.Index>)] {
+    package static func words(_ s: String) -> [(text: Substring, range: Range<String.Index>)] {
         s.split(whereSeparator: \.isWhitespace).map { ($0, $0.startIndex..<$0.endIndex) }
     }
     private static func bare(_ s: some StringProtocol) -> String { String(s.lowercased().unicodeScalars.filter { $0.properties.isAlphabetic || $0.properties.numericType != nil }) }
 
     /// For each word in `a`, its partner in `b`: the best in-order pairing, since cleaning up text
     /// for speech drops, adds and shortens words ("/Users/x/main.swift" is said as "main.swift").
-    static func pair(_ a: [Substring], _ b: [Substring]) -> [Int?] {
+    package static func pair(_ a: [Substring], _ b: [Substring]) -> [Int?] {
         let x = a.map(bare), y = b.map(bare), n = x.count, m = y.count
         guard n > 0, m > 0, n * m < 2_000_000 else { return Array(repeating: nil, count: n) }
         func score(_ i: Int, _ j: Int) -> Int32 {
@@ -35,9 +35,9 @@ enum Match {
     }
 }
 
-enum Timing {
+package enum Timing {
     /// Start of each word in seconds, judged by length and punctuation, for voices that don't report it.
-    static func guess(_ text: String, _ seconds: Double) -> [Double] {
+    package static func guess(_ text: String, _ seconds: Double) -> [Double] {
         var at = 0.0, starts: [Double] = []
         for w in Match.words(text) {
             starts.append(at)
@@ -47,7 +47,7 @@ enum Timing {
     }
 
     /// Carries timings from the words as spoken ("ninety nine percent") back to the words as written ("99%").
-    static func carry(_ written: String, _ spoken: String, _ times: [Double]) -> [Double]? {
+    package static func carry(_ written: String, _ spoken: String, _ times: [Double]) -> [Double]? {
         let a = Match.words(written).map(\.text), b = Match.words(spoken).map(\.text)
         guard !times.isEmpty, times.count == b.count else { return nil }
         var next = 0
@@ -59,7 +59,7 @@ enum Timing {
     }
 
     /// ElevenLabs reports a start time for every character it was sent.
-    static func letters(_ text: String, _ characters: [String], _ starts: [Double]) -> [Double]? {
+    package static func letters(_ text: String, _ characters: [String], _ starts: [Double]) -> [Double]? {
         guard characters.count == starts.count, characters.joined() == text else { return nil }
         var at: [Double] = []
         for (c, s) in zip(characters, starts) { at += Array(repeating: s, count: c.unicodeScalars.count) }
@@ -67,7 +67,7 @@ enum Timing {
     }
 
     /// Kokoro reports how long each sound lasts. Sounds are grouped into words by the gaps between them.
-    static func sounds(_ text: String, normalized: String?, ids: [Int32], durations: [Int32], seconds: Double) -> [Double]? {
+    package static func sounds(_ text: String, normalized: String?, ids: [Int32], durations: [Int32], seconds: Double) -> [Double]? {
         let total = durations.reduce(0) { $0 + Int($1) }, space: Int32 = 16   // 1 to 15 are punctuation, 0 marks the ends
         guard ids.count == durations.count, total > 0 else { return nil }
         var starts: [Double] = [], inside = false, at = 0

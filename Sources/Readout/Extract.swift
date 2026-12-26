@@ -4,9 +4,9 @@ import AppKit
 import ApplicationServices
 import ScreenCaptureKit
 import Vision
+import VoiceCore
 
 struct Block: Equatable {
-    enum Kind { case heading, text, item, code }
     var kind: Kind
     var text: String
     var pieces: [Piece] = []   // where the text came from on screen, for following along
@@ -31,8 +31,8 @@ enum ReadError: LocalizedError {
     case needsAccessibility, needsScreenRecording, noWindow, nothingFound
     var errorDescription: String? {
         switch self {
-        case .needsAccessibility: "Readout needs Accessibility access to see the text on screen."
-        case .needsScreenRecording: "This app hides its text, so Readout needs Screen Recording access to read it."
+        case .needsAccessibility: "Turn on Accessibility for Readout, so it can see the text on screen."
+        case .needsScreenRecording: "This app hides its text. Turn on Screen Recording for Readout to read it."
         case .noWindow: "There's no window in front to read."
         case .nothingFound: "I couldn't find anything to read here. Select some text and try again."
         }
@@ -140,7 +140,7 @@ enum Pick {
     /// Flattens a subtree into paragraphs, headings, list items, code and spoken table rows.
     static func blocks(_ root: Node) -> [(block: Block, frame: CGRect)] {
         var out: [(Block, CGRect)] = []
-        func add(_ kind: Block.Kind, _ text: String, _ frame: CGRect, _ from: [Node]) {
+        func add(_ kind: Kind, _ text: String, _ frame: CGRect, _ from: [Node]) {
             let t = text.trimmed
             if !t.isEmpty { out.append((Block(kind: kind, text: t, pieces: from.flatMap(pieces)), frame)) }
         }
@@ -157,7 +157,7 @@ enum Pick {
 
             var run = "", marker = false, codeOnly = true, frame = CGRect.null, lastLine = CGRect.null, from: [Node] = []
             func flush() {
-                let kind: Block.Kind = !run.trimmed.isEmpty && codeOnly ? .code : (marker || inItem ? .item : .text)
+                let kind: Kind = !run.trimmed.isEmpty && codeOnly ? .code : (marker || inItem ? .item : .text)
                 if !frame.isNull { add(kind, run, frame, from) }
                 run = ""; marker = false; codeOnly = true; frame = .null; from = []
             }
@@ -243,7 +243,7 @@ enum Pick {
             }
             if body.isEmpty { continue }
             let found = body.map(\.block)
-            // Off-screen parts are reported with no height, so this measures only what David can see.
+            // Off-screen parts are reported with no height, so this measures only what can be seen.
             let shown = body.reduce(CGFloat(0)) { $0 + ($1.frame.width > 4 ? $1.frame.height : 0) }
             if shown > 1 { last = found }
             if shown > (best?.shown ?? 0) { best = (found, shown) }
@@ -422,8 +422,4 @@ func capture(app: NSRunningApplication) async throws -> Capture {
         guard !blocks.isEmpty else { throw ReadError.nothingFound }
         return Capture(blocks: blocks, source: "picture of the window")
     }.value
-}
-
-extension String {
-    var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{200B}\u{FFFC}\u{FEFF}"))) }
 }

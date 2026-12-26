@@ -3,15 +3,23 @@ import AppKit
 import AVFoundation
 import Combine
 import SwiftUI
+import VoiceCore
 
-@MainActor final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    let reader = Reader(), follower = Follower()
-    private var item: NSStatusItem!
-    private var panel: PlayerPanel!
+Look.accent = Color(red: 1, green: 0.82, blue: 0.24)     // a highlighter pen
+Look.ink = Color(red: 0.098, green: 0.086, blue: 0.062)
+
+@MainActor final class App: NSObject, NSApplicationDelegate {
+    let reader = Reader(lingers: true, speed: 1.5), follower = Follower(), source = Source()
+    private(set) var narration = Narration()
+    private(set) var panel: PlayerPanel!
+    private var item: NSStatusItem!, floor: Floor!
     private var settings: NSWindow?
-    var target: NSRunningApplication?   // the app David was last using, not Readout itself
-    private var watch: AnyCancellable?
+    var target: NSRunningApplication?   // the app last used, not Readout itself
+    private var watch: Set<AnyCancellable> = []
     private var hide: DispatchWorkItem?
+    private var looking: Task<Void, Never>?
+    private var hovering = false
+    private(set) var cue: (index: Int, word: Int, paused: Bool, cue: Cue?)?
 
     func applicationDidFinishLaunching(_ n: Notification) {
         target = NSWorkspace.shared.frontmostApplication.flatMap { $0 == .current ? nil : $0 }
@@ -23,20 +31,18 @@ import SwiftUI
         item.autosaveName = "Readout"
         item.button?.action = #selector(clicked); item.button?.target = self
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        item.button?.toolTip = "Read the screen (\(Shortcut.current.label))"
+        nameShortcut()
 
-        panel = PlayerPanel(reader: reader) { [weak self] in self?.openSettings() }
-        watch = reader.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in self?.refresh() }
-        reader.follow = { [weak self] in self?.follower.show($0) }
+        panel = PlayerPanel(reader: reader, source: source, settings: { [weak self] in self?.openSettings() }, hover: { [weak self] in self?.hovering = $0; self?.linger() })
+        floor = Floor("Readout", reader)
+        // Published values arrive just before they change, so look a moment later.
+        reader.$state.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] _ in self?.refresh() }.store(in: &watch)
+        reader.$notice.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] _ in self?.panel.fit() }.store(in: &watch)
+        reader.$word.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.drawIcon() }.store(in: &watch)
+        reader.heard = { [weak self] in self?.follow() }
         Hotkey.shared.action = { [weak self] in self?.trigger() }
         Hotkey.shared.register(Shortcut.current)
-        if ProcessInfo.processInfo.environment["READOUT_TRY"] != nil {   // for testing: read what's in front, silently
-            reader.muted = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.trigger() }
-            for (i, s) in MarkerStyle.allCases.enumerated() { DispatchQueue.main.asyncAfter(deadline: .now() + 3 + Double(i) * 2) { self.follower.style = s } }
-        }
         reader.warmUp()
-        refresh()
         if !AXIsProcessTrusted() || !UserDefaults.standard.bool(forKey: "welcomed") {
             UserDefaults.standard.set(true, forKey: "welcomed"); openSettings()
         }
@@ -49,31 +55,41 @@ import SwiftUI
         if e?.type == .rightMouseUp || e?.modifierFlags.contains(.control) == true {
             let m = NSMenu()
             m.addItem(withTitle: "Read the screen", action: #selector(readNow), keyEquivalent: "").target = self
+            if reader.state != .idle { m.addItem(withTitle: "Stop", action: #selector(stop), keyEquivalent: "").target = self }
             m.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: "").target = self
             m.addItem(.separator())
             m.addItem(withTitle: "Quit Readout", action: #selector(NSApplication.terminate), keyEquivalent: "")
             item.menu = m; item.button?.performClick(nil); item.menu = nil
         } else { trigger() }
     }
+    private func nameShortcut() { item.button?.toolTip = "Read the screen (\(Shortcut.current.label))" }
 
-    @objc private func readNow() { reader.pause(); trigger() }
+    @objc private func readNow() { reader.stop(); trigger() }
+    @objc private func stop() { reader.stop() }
 
-    /// Playing: pause. Paused on the same message: carry on. Anything else: read what's in front now.
+    /// Playing: pause. Looking: never mind. Paused on the same message: carry on. Anything else: read what's in front now.
     private func trigger() {
-        if reader.state == .looking { return }
-        if reader.state == .playing { reader.pause(); return }
+        if reader.state == .looking { reader.stop(); return }
+        if reader.state == .playing, reader.trying == nil { reader.pause(); return }
         guard let app = target, !app.isTerminated else { reader.say(ReadError.noWindow.localizedDescription); return }
         let paused = reader.state == .paused
-        if !paused { reader.close(); reader.state = .looking; reader.warmUp() }
-        Task {
-            do {
-                let seen = try await capture(app: app), clips = Script.passages(seen.blocks)
-                if paused, clips.isEmpty || clips.first?.text == reader.clips.first { reader.resume(); return }
-                if clips.isEmpty { reader.say(ReadError.nothingFound.localizedDescription) } else {
-                    follower.begin(app, composer: seen.composer)
-                    reader.start(clips)
-                }
-            } catch {
+        if !paused { reader.look() }
+        reader.warmUp()
+        let asked = reader.state
+        looking?.cancel()
+        looking = Task {
+            let seen: Result<Capture, Error>
+            do { seen = .success(try await capture(app: app)) } catch { seen = .failure(error) }
+            guard !Task.isCancelled, reader.state == asked else { return }   // closed or carried on in the meantime
+            switch seen {
+            case .success(let c):
+                let new = Narration(c.blocks)
+                if paused, new.passages.isEmpty || new.passages.first?.text == reader.queue.first?.text { reader.resume(); return }
+                if new.passages.isEmpty { reader.say(ReadError.nothingFound.localizedDescription); return }
+                narration = new; cue = nil; source.app = app
+                follower.begin(app, composer: c.composer)
+                reader.start(new.passages)
+            case .failure(let error):
                 if paused { reader.resume(); return }
                 reader.say(error.localizedDescription)
                 if case ReadError.needsAccessibility = error { openSettings() }
@@ -82,26 +98,39 @@ import SwiftUI
         }
     }
 
-    private func refresh() {
-        let name = switch reader.state { case .playing: "pause.fill"; case .looking: "ellipsis"; default: "waveform" }
-        let image = NSImage(systemSymbolName: name, accessibilityDescription: "Readout")
-        image?.isTemplate = true; item.button?.image = image
-        hide?.cancel()
-        if reader.state == .idle { panel.orderOut(nil); return }
-        panel.fit(); panel.orderFrontRegardless()
-        let linger: Double? = switch reader.state { case .finished: 4; case .message: 6; default: nil }
-        if let linger {
-            let w = DispatchWorkItem { [weak self] in self?.reader.close() }
-            hide = w; DispatchQueue.main.asyncAfter(deadline: .now() + linger, execute: w)
+    /// Tells the marker where the word being said is, or that there isn't one.
+    private func follow() {
+        guard reader.sounding, reader.trying == nil else { follower.show(nil); return }
+        let paused = reader.state == .paused
+        if cue?.index != reader.index || cue?.word != reader.word || cue?.paused != paused {
+            cue = (reader.index, reader.word, paused, narration.cue(reader.index, reader.word, paused: paused))
         }
+        follower.show(cue?.cue)
+    }
+
+    private func drawIcon() {
+        let on = reader.trying == nil && [.playing, .paused, .looking].contains(reader.state)
+        item.button?.image = Glyph.menuBar(step: on ? reader.word : 1, lit: on, faint: reader.state == .paused)
+    }
+
+    private func refresh() {
+        drawIcon()
+        // Trying a voice in Settings has its own stop button.
+        if reader.state == .idle || (reader.trying != nil && reader.state == .playing) { hide?.cancel(); panel.go(); return }
+        panel.come(); linger()
+    }
+
+    /// Finished or a message: leaves by itself after a moment, but not from under the pointer.
+    private func linger() {
+        hide?.cancel()
+        let after: Double? = switch reader.state { case .finished: 4; case .message: 7; default: nil }
+        guard let after, !hovering else { return }
+        let w = DispatchWorkItem { [weak self] in self?.reader.stop() }
+        hide = w; DispatchQueue.main.asyncAfter(deadline: .now() + after, execute: w)
     }
 
     @objc func openSettings() {
-        if settings == nil {
-            let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(reader: reader)))
-            w.title = "Readout"; w.styleMask = [.titled, .closable, .fullSizeContentView]; w.titlebarAppearsTransparent = true; w.isReleasedWhenClosed = false
-            w.appearance = NSAppearance(named: .darkAqua); w.center(); settings = w
-        }
+        if settings == nil { settings = settingsWindow("Readout", SettingsView(reader: reader) { [weak self] in self?.nameShortcut() }) }
         NSApp.activate(); settings?.makeKeyAndOrderFront(nil)
     }
 }
@@ -115,7 +144,7 @@ if args.count > 2, args[1] == "--dump" {
         do {
             let t = Date(), c = try await capture(app: app)
             print("[\(c.source), \(Int(Date().timeIntervalSince(t) * 1000)) ms]")
-            Script.clips(c.blocks).enumerated().forEach { print("\($0.offset + 1). \($0.element)\n   says: \(Pronounce.text($0.element))") }
+            Narration(c.blocks).passages.map(\.text).enumerated().forEach { print("\($0.offset + 1). \($0.element)\n   says: \(Pronounce.text($0.element))") }
             exit(0)
         } catch { print("error:", error.localizedDescription); exit(1) }
     }
@@ -135,7 +164,7 @@ if args.contains("--warm") {
 // `Readout --script <file.md>` prints what the voice would be given for a piece of Markdown.
 if args.count > 2, args[1] == "--script" {
     let blocks = Pick.plain((try? String(contentsOfFile: args[2], encoding: .utf8)) ?? "")
-    let out = Script.passages(blocks).map { ["text": Pronounce.text($0.text), "pause": $0.pause] as [String: Any] }
+    let out = Narration(blocks).passages.map { ["text": Pronounce.text($0.text), "pause": $0.pause] as [String: Any] }
     print(String(decoding: try! JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .withoutEscapingSlashes]), as: UTF8.self))
     exit(0)
 }
@@ -154,7 +183,7 @@ if args.count > 3, args[1] == "--samples" {
     }
     dispatchMain()
 }
-#if !TESTS
+#if !CHECKS
 let delegate = MainActor.assumeIsolated { App() }
 MainActor.assumeIsolated {
     NSApplication.shared.delegate = delegate
@@ -162,5 +191,5 @@ MainActor.assumeIsolated {
     NSApplication.shared.run()
 }
 #else
-runTests()
+MainActor.assumeIsolated { runChecks() }
 #endif

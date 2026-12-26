@@ -1,21 +1,27 @@
-// Run with ./build.sh test
+// Run with ./build.sh test readout. In parts that don't depend on each other: words, sound, voices, controls and app.
 import AppKit
 import AVFoundation
 import Foundation
 import SwiftUI
+import VoiceCore
 
 private func t(_ s: String) -> Node { Node(role: "AXStaticText", value: s) }
 private func g(_ c: [Node], _ sub: String = "", _ desc: String = "") -> Node { Node(role: "AXGroup", subrole: sub, desc: desc, children: c) }
 private func speaker(_ s: String) -> Node { Node(role: "AXHeading", title: s, frame: CGRect(x: 0, y: 0, width: 2, height: 1), children: [t(s)]) }
 private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEach { _ = off($0) }; return n }
 
-func runTests() {
+@MainActor func runChecks() {
     setvbuf(stdout, nil, _IONBF, 0)
     var bad = 0
+    Floor.channel = "checks.\(getpid())"
+    let part = CommandLine.arguments.dropFirst().first
+    func done() -> Never { print(bad == 0 ? "all passed" : "\(bad) failed"); exit(bad == 0 ? 0 : 1) }
     func same<T: Equatable>(_ name: String, _ got: T, _ want: T) {
         if got == want { print("ok   \(name)") } else { bad += 1; print("FAIL \(name)\n  got  \(got)\n  want \(want)") }
     }
     func has(_ name: String, _ ok: Bool) { same(name, ok, true) }
+
+    func clips(_ b: [Block]) -> [String] { Narration(b).passages.map(\.text) }
 
     // How things are said
     same("path", Script.clean("Edit /Users/david/Desktop/app/main.swift now"), "Edit main.swift now")
@@ -32,14 +38,27 @@ func runTests() {
     same("id", Script.clean("commit a1b2c3d4e5f6a7b8"), "commit an ID")
     same("voice tags neutralised", Script.clean("<whisper>hi</whisper> [laugh]"), "whisper hi /whisper laugh")
     same("emoji", Script.clean("✅ Done 🎉"), "Done")
-    same("russian", Script.spoken(Block(kind: .text, text: "Готово, всё работает")), "Готово, всё работает.")
-    same("code", Script.spoken(Block(kind: .code, text: "a\nb\nc\nd")), "There's a 4-line code block here.")
+    same("russian", Script.spoken("Готово, всё работает"), "Готово, всё работает.")
+    same("code", Script.spoken("a\nb\nc\nd", .code), "There's a 4-line code block here.")
     let long = Array(repeating: "This is a sentence of a sensible length.", count: 40).joined(separator: " ")
-    let parts = Script.clips([Block(kind: .text, text: long)])
+    let parts = clips([Block(kind: .text, text: long)])
     has("first clip is short", parts[0].count <= 160); has("clips stay short", parts.allSatisfy { $0.count <= 400 })
     same("nothing lost", parts.joined(separator: " "), long)
 
-    same("timestamps skipped", Script.clips([Block(kind: .text, text: "Done."), Block(kind: .text, text: "21:32")]), ["Done."])
+    same("timestamps skipped", clips([Block(kind: .text, text: "Done."), Block(kind: .text, text: "21:32")]), ["Done."])
+
+    let endless = Array(repeating: "words with no full stop at all, only commas", count: 40).joined(separator: " ")
+    let bits = clips([Block(kind: .text, text: endless)])
+    has("text with no full stops is still cut up (\(bits.map(\.count)))", bits.allSatisfy { $0.count <= 361 })
+    same("and nothing is lost", bits.joined(separator: " "), endless + ".")
+
+    // What the player shows
+    let said = "A short one. " + Array(repeating: "Here is a sentence that goes on for much longer than two lines can hold", count: 3).joined(separator: ", ") + "."
+    let all = Match.words(said).map { String($0.text) }, shown = all.indices.map { Prompt(said, word: $0) }
+    has("the word being said is always the one marked", zip(all, shown).allSatisfy { $0 == $1.words[$1.at] })
+    has("and always fits (\(Set(shown.map { $0.words.joined(separator: " ").count }).sorted()))", shown.allSatisfy { $0.words.joined(separator: " ").count <= Prompt.room })
+    same("a short sentence stands alone", shown[0].words, ["A", "short", "one."])
+    has("no stray last word", shown.allSatisfy { $0.words.count > 2 })
 
     // What gets picked
     let sidebar = g([t("A very long sidebar entry that nobody wants to hear out loud at all")], "AXLandmarkNavigation")
@@ -93,7 +112,7 @@ func runTests() {
         ("99% pass at $15 a month", "ninety nine percent pass at fifteen dollars a month"),
     ] { same("says: \(written)", Pronounce.text(written), spoken) }
     for w in ["$2M and $40k", "GPT-6.3-Astra on 2026-12-22 at 21:32", "Issue #42 & 3 + 4 = 7", "1 GB free, 32k tokens", "Claude/ChatGPT/Codex", "7 GB of 1 TB (12,400 files)", "Press ⌥R, then ⌘⇧G", "a 5-minute job; 10x faster"] { print("     \(w)  ->  \(Pronounce.text(w))") }
-    let layout = Script.passages([Block(kind: .heading, text: "To start"), Block(kind: .item, text: "1. Open it"), Block(kind: .item, text: "2. Press play"), Block(kind: .text, text: "Done.")])
+    let layout = Narration([Block(kind: .heading, text: "To start"), Block(kind: .item, text: "1. Open it"), Block(kind: .item, text: "2. Press play"), Block(kind: .text, text: "Done.")]).passages
     same("each line stands alone", layout.map(\.text), ["To start.", "1. Open it.", "2. Press play.", "Done."])
     has("with a pause after each", layout.allSatisfy { $0.pause >= 0.3 })
     same("timings carried back", Timing.carry("It is 99% done", "It is ninety nine percent done", [0, 1, 2, 3, 4, 5]), [0, 1, 2, 5])
@@ -114,47 +133,68 @@ func runTests() {
     same("repeated words stay in order", Match.pair(["the", "cat", "the", "dog"], ["the", "cat", "saw", "the", "dog"]), [0, 1, 3, 4])
     same("code block marked whole", Match.spots("There's a 4-line code block here.", [Piece(element: el(1), text: "x=1;\ny=2;")]).first??.range, NSRange(location: 0, length: 9))
     let para = Array(repeating: "Some words that make a sentence here.", count: 30).joined(separator: " ")
-    let ps = Script.passages([Block(kind: .heading, text: "Title", pieces: [Piece(element: el(1), text: "Title")]), Block(kind: .text, text: para, pieces: [Piece(element: el(2), text: para)]), Block(kind: .item, text: "Tiny", pieces: [Piece(element: el(3), text: "Tiny")])])
-    has("every word has a place", ps.allSatisfy { p in p.spots.count == Match.words(p.text).count && !p.spots.contains { $0 == nil } })
-    has("places only move forward", ps.flatMap(\.spots).compactMap { $0 }.filter { CFEqual($0.element, el(2)) }.map(\.range.location).reduce((-1, true)) { ($1, $0.1 && $1 > $0.0) }.1)
+    let ps = Narration([Block(kind: .heading, text: "Title", pieces: [Piece(element: el(1), text: "Title")]), Block(kind: .text, text: para, pieces: [Piece(element: el(2), text: para)]), Block(kind: .item, text: "Tiny", pieces: [Piece(element: el(3), text: "Tiny")])])
+    has("every word has a place", ps.passages.count == ps.spots.count && zip(ps.passages, ps.spots).allSatisfy { p, spots in spots.count == Match.words(p.text).count && !spots.contains { $0 == nil } })
+    has("places only move forward", ps.spots.flatMap { $0 }.compactMap { $0 }.filter { CFEqual($0.element, el(2)) }.map(\.range.location).reduce((-1, true)) { ($1, $0.1 && $1 > $0.0) }.1)
     same("letter timings", Timing.letters("Hi you", ["H", "i", " ", "y", "o", "u"], [0, 0.1, 0.2, 0.3, 0.4, 0.5]), [0, 0.3])
     same("sound timings", Timing.sounds("$5 now", normalized: "five dollars now", ids: [0, 50, 51, 16, 52, 16, 53, 4, 0], durations: [2, 2, 2, 1, 1, 1, 1, 0, 0], seconds: 10), [2, 9])
 
     let row = [CGRect(x: 0, y: 0, width: 30, height: 16), CGRect(x: 34, y: 1, width: 20, height: 14), CGRect(x: 0, y: 24, width: 50, height: 16)]
     same("words join into lines", MarkerLayer.lines(row), [CGRect(x: 0, y: 0, width: 54, height: 16), row[2]])
-    if let folder = ProcessInfo.processInfo.environment["READOUT_SHOTS"] { MainActor.assumeIsolated { shoot(folder) } }
+    if let folder = ProcessInfo.processInfo.environment["READOUT_SHOTS"] { MainActor.assumeIsolated {
+        let r = Reader(lingers: true, speed: 1.2)
+        for (i, n) in ["voice", "follow", "general"].enumerated() { shoot(SettingsView(reader: r, tab: i), "settings-\(n)", folder) }
+        let shown = Source(); shown.app = .current; r.muted = true; r.choose(.mac)
+        r.start(["The build is done and every check passes, so it's ready to use.", "One thing needs you.", "Should I delete the old backups, or keep them until Friday?", "They take up nine gigabytes."].map { Passage($0) })
+        shoot(PlayerView(reader: r, source: shown) {}, "player-example", folder, wait: 2.6)
+        r.look(); shoot(PlayerView(reader: r, source: Source()) {}, "player-looking", folder)
+        r.say(ReadError.nothingFound.localizedDescription); shoot(PlayerView(reader: r, source: Source()) {}, "player-message", folder)
+        for (i, lit) in [false, true, true, true].enumerated() {
+            let g = Glyph.menuBar(step: i, lit: lit), big = NSImage(size: NSSize(width: 144, height: 144), flipped: false) { g.draw(in: $0); return true }
+            try? NSBitmapImageRep(data: big.tiffRepresentation!)?.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(folder)/glyph-\(i).png"))
+        }
+    } }
 
     var samples = [Int16](repeating: 16384, count: 500)
     let pcm = pcm16(Data(bytes: &samples, count: 1000))!
     same("pcm", withExtendedLifetime(pcm) { pcm.floatChannelData![0][3] }, 0.5)
 
+    if part == "words" { done() }
+
     // Real playback through the Mac voice, at zero volume
     Task { @MainActor in
-        let r = Reader(); r.muted = true; r.speed = 1.5
+        let was = UserDefaults.standard.object(forKey: "speed")
+        defer { UserDefaults.standard.set(was, forKey: "speed") }
+        let r = Reader(lingers: true, speed: 1.5); r.muted = true; r.speed = 1.5
+        @MainActor func start(_ lines: [String], _ v: Voice? = nil) { if let v { r.choose(v) }; r.start(lines.map { Passage($0) }) }
         func wait(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
         func until(_ limit: Double, _ ok: () -> Bool) async -> Double? {
             let t = Date(); while Date().timeIntervalSince(t) < limit { if ok() { return Date().timeIntervalSince(t) }; await wait(0.02) }; return nil
         }
+        if part == nil || part == "all" || part == "sound" {
         do {
             let t = Date(), b = try await MacVoice.speak("This sentence is spoken by the Mac."), n = Int(b.frameLength)
             has("mac voice is quick (\(Date().timeIntervalSince(t))s)", Date().timeIntervalSince(t) < 10)
             let peak = (0..<n).map { abs(b.floatChannelData![0][$0]) }.max() ?? 0
             has("mac voice makes sound (\(Double(n) / 24000)s)", n > 24000 && peak > 0.05)
         } catch { has("mac voice: \(error)", false) }
-        r.start(["One short sentence to begin with. And then a second one.", "The middle clip.", "The last clip."], with: .mac)
+        start(["One short sentence to begin with. And then a second one.", "The middle clip.", "The last clip."], .mac)
         await wait(1); r.pause(); same("pauses", r.state, .paused)
-        let line = r.line; await wait(1.5); same("holds its place", [r.index == 0, r.line == line], [true, true])
+        let word = r.word; await wait(1.5); same("holds its place", [r.index, r.word], [0, word])
         r.resume(); same("resumes", r.state, .playing)
         has("moves on by itself", await until(8) { r.index == 1 } != nil)
         r.skip(-1); same("goes back", r.index, 0)
         r.skip(1); r.skip(1); same("skips", r.index, 2)
         has("finishes", await until(8) { r.state == .finished } != nil)
-        r.speed = 1; r.start(["The quick brown fox jumps over the lazy dog, and then it does so again."], with: .mac)
+        r.speed = 1; start(["The quick brown fox jumps over the lazy dog, and then it does so again."], .mac)
         let slow = await until(15) { r.state == .finished } ?? 0
         r.speed = 2; r.toggle()
         let fast = await until(15) { r.state == .finished } ?? 99
         has("2x is about twice as fast (\(slow) then \(fast))", fast < slow * 0.65)
-        r.speed = 1.5; r.start(["The free voice, first clip.", "The free voice, second clip."], with: .standard)
+        }
+        if part == "sound" { done() }
+        if part == nil || part == "all" || part == "voices" {
+        r.speed = 1.5; start(["The free voice, first clip.", "The free voice, second clip."], .standard)
         has("kokoro plays through", await until(60) { r.state == .finished } != nil && r.notice == nil)
         let river = Voice(engine: .eleven, key: Voice.river, name: "River", note: "")
         for line in ["To finish.", "First: restart the server, then open main dot swift."] {
@@ -162,14 +202,45 @@ func runTests() {
                 has("river: \(Double(v.0.frameLength) / 24_000)s, a time for each word", v.times?.count == Match.words(line).count)
             } else { has("river speaks", false) }
         }
-        r.speed = 1.5; let asked = Date(); r.start(["River reads this first line.", "And then this one."], with: river)
+        r.speed = 1.5; let asked = Date(); start(["River reads this first line.", "And then this one."], river)
         has("river plays through", await until(30) { r.state == .finished } != nil && r.notice == nil); print("     took \(Date().timeIntervalSince(asked))s")
-        r.start(["Stop me."]); r.close(); same("closes", r.state, .idle)
-        r.start(["A voice that breaks should never leave silence."], with: Voice(engine: .eleven, key: "no-such-voice", name: "x", note: ""))
+        start(["Stop me."]); r.stop(); same("closes", r.state, .idle)
+        start(["A voice that breaks should never leave silence."], Voice(engine: .eleven, key: "no-such-voice", name: "x", note: ""))
         has("broken voice falls back", await until(60) { r.notice != nil } != nil); print("     \(r.notice ?? "")")
-        r.start(["Готово, всё работает."], with: .standard)
+        start(["Готово, всё работает."], .standard)
         has("russian falls back", await until(60) { r.notice?.contains("English") == true } != nil)
-        r.close()
+        r.stop()
+
+        }
+        if part == "voices" { done() }
+        if part == nil || part == "all" || part == "controls" {
+        // Letting go of the speakers, and carrying on afterwards
+        r.quiet = 0.6; start(["One short sentence."], .mac); _ = await until(15) { r.state == .finished }
+        has("awake right after", r.awake); await wait(1); has("asleep once it's quiet", !r.awake)
+        start(["This one is paused for longer than a while, and then it carries on.", "The end."], .mac)
+        _ = await until(10) { r.word > 1 }; r.pause(); await wait(1.2)
+        same("asleep when left paused, still paused", [!r.awake, r.state == .paused, r.index == 0], [true, true, true])
+        r.resume(); has("and carries on", await until(8) { r.word > 1 && r.awake } != nil); r.stop()
+        r.quiet = 60
+
+        // Trying a voice, and changing it halfway
+        r.sample(.mac); same("sample plays without being chosen", r.trying, .mac); r.sample(.mac); same("and stops on a second press", [r.state == .idle, r.trying == nil], [true, true])
+        start(["The first clip is being read in one voice.", "The second in another.", "And the third."], .mac); _ = await until(10) { r.word > 1 }
+        r.choose(Voice(engine: .mac, key: "another", name: "Another", note: "")); same("changing voice doesn't stop it", r.state, .playing); has("it reads to the end", await until(20) { r.state == .finished } != nil && r.notice == nil)
+
+        // Going back: first to the start of this clip, then to the one before
+        start(["One.", "This second clip is long enough to get some way into before going back."], .mac); r.skip(1)
+        _ = await until(15) { r.word > 6 }; r.skip(-1); same("back restarts the clip", r.index, 1); r.skip(-1); same("back again goes to the one before", r.index, 0); r.stop()
+
+        // The other app talking
+        let floor = Floor("Readout", r), other = DistributedNotificationCenter.default()
+        @MainActor func radio(_ on: Bool) { other.postNotificationName(on ? Floor.taken : Floor.free, object: "Dive Radio", userInfo: nil, deliverImmediately: true) }
+        start(["This is being read when the other app has something to say to you.", "The end."], .mac); _ = await until(10) { r.word > 1 }
+        radio(true); has("pauses while Dive Radio talks", await until(3) { r.state == .paused } != nil)
+        radio(false); has("then carries on", await until(3) { r.state == .playing } != nil)
+        r.pause(); radio(true); await wait(0.2); radio(false); await wait(0.4); same("but not if it was paused by hand", r.state, .paused); r.stop(); _ = floor
+        }
+        if part == "controls" { done() }
 
         // The whole app: shortcut, screen, voice, player. Needs T3 Code open.
         if let t3 = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName?.hasPrefix("T3 Code") == true }), AXIsProcessTrusted(),
@@ -180,24 +251,31 @@ func runTests() {
             let press = Hotkey.shared.action
             a.follower.anywhere = true
             var heard: [(Spot, CGRect?)] = [], astray = 0, drawn = 0
-            let pass = a.reader.follow
-            a.reader.follow = { s in pass(s); if let s = s?.spot, heard.last?.0 != s { heard.append((s, nil)) } else if let r = a.follower.rect, !heard.isEmpty { heard[heard.count - 1].1 = r
-                if let d = a.follower.drawnAt { drawn += 1; if abs(d.midY - r.midY) > 4 || abs(d.midX - r.midX) > 4 { astray += 1 } } } }
+            let pass = a.reader.heard
+            a.reader.heard = {
+                pass()
+                guard a.reader.sounding, let now = a.cue?.cue?.spot else { return }
+                if heard.last?.0 != now { heard.append((now, nil)) }
+                guard let r = a.follower.rect, let i = heard.lastIndex(where: { $0.0 == a.follower.spot }) else { return }
+                heard[i].1 = r
+                if let d = a.follower.drawnAt { drawn += 1; if abs(d.midY - r.midY) > 4 || abs(d.midX - r.midX) > 4 { astray += 1 } }
+            }
+            press(); same("shortcut starts looking", a.reader.state, .looking); a.reader.stop(); await wait(1); same("closing while it looks means it stays closed", a.reader.state, .idle)
             press()
             let wait1 = await until(20) { a.reader.state == .playing }
-            has("one press reads T3 Code (\(wait1 ?? -1)s, \(a.reader.clips.count) clips)", wait1 != nil && !a.reader.clips.isEmpty)
+            has("one press reads T3 Code (\(wait1 ?? -1)s, \(a.reader.queue.count) clips)", wait1 != nil && !a.reader.queue.isEmpty)
             // Kokoro's own timings against the length of the sound
             if let k = try? await Kokoro.shared.speak("The build is done, and 99% of the checks pass at $15 a month.", voice: "bm_george", speed: 1.2), let times = k.times {
                 has("kokoro times every word in order \(times.map { ($0 * 100).rounded() / 100 })", times.count == 14 && times == times.sorted() && times[0] > 0 && times[13] < Double(k.buffer.frameLength) / 24_000)
             } else { has("kokoro gives timings", false) }
             await wait(2.5)
             if let folder = ProcessInfo.processInfo.environment["READOUT_SHOTS"] {
-                let v = NSHostingView(rootView: PlayerView(reader: a.reader) {}); v.frame.size = v.fittingSize; v.layoutSubtreeIfNeeded()
-                let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!; v.cacheDisplay(in: v.bounds, to: rep)
-                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder + "/player.png"))
+                shoot(PlayerView(reader: a.reader, source: a.source) {}, "player", folder)
             }
             _ = await until(20) { heard.filter { $0.1 != nil }.count > 12 || a.reader.state == .finished }
             let marked = heard.filter { $0.1 != nil }
+            let place = (try? await capture(app: t3)).map { Narration($0.blocks).passages.first == a.reader.queue.first } ?? false
+            if !place { print("skipped: the marker. T3 Code moved to another conversation while this ran. Run it again."); done() }
             has("marker lands on words (\(marked.count) of \(heard.count))", marked.count > 3)
             // Ask the app itself which word is under the marker.
             var right = 0
@@ -210,35 +288,23 @@ func runTests() {
             has("marker fits the word (\(right) of \(marked.count))", right >= marked.count - 2)
             has("and is drawn there (\(drawn - astray) of \(drawn))", drawn > 0 && astray == 0)
             let widths = Set(marked.compactMap { $0.1.map { Int($0.width) } }); print("     widths \(widths.sorted())")
-            a.reader.close(); await wait(0.3); has("marker goes when closed", a.follower.rect == nil)
+            a.reader.stop(); await wait(0.3); has("marker goes when closed", a.follower.rect == nil)
             press(); _ = await until(20) { a.reader.state == .playing }
-            let place = a.reader.index
+            let spot = a.reader.index
             press(); same("second press pauses", a.reader.state, .paused)
-            press(); has("third press carries on", await until(8) { a.reader.state == .playing } != nil && a.reader.index == place)
-            a.reader.close()
-        } else { print("skip whole-app check") }
-        print(bad == 0 ? "all passed" : "\(bad) failed"); exit(bad == 0 ? 0 : 1)
+            press(); has("third press carries on", await until(8) { a.reader.state == .playing } != nil && a.reader.index == spot)
+            a.reader.stop()
+        } else { let t3 = NSWorkspace.shared.runningApplications.filter { $0.localizedName?.hasPrefix("T3 Code") == true }; print("skipped: the whole app. T3 Code has to be open on a conversation with nothing selected. Found \(t3.count) running, permission \(AXIsProcessTrusted()), read as \(t3.isEmpty ? "nothing" : (try? await capture(app: t3[0]))?.source ?? "nothing").") }
+        done()
     }
     RunLoop.main.run()
 }
 
-/// Pictures of the five looks and the settings tabs, drawn by the app's own code.
-@MainActor private func shoot(_ folder: String) {
-    func save(_ v: NSView, _ name: String) {
-        v.layoutSubtreeIfNeeded()
-        let scale = 2.0, w = Int(v.bounds.width * scale), h = Int(v.bounds.height * scale)
-        let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        c.setFillColor(CGColor(red: 0.075, green: 0.075, blue: 0.09, alpha: 1)); c.fill(CGRect(x: 0, y: 0, width: w, height: h))
-        c.scaleBy(x: scale, y: scale)
-        if v.isFlipped { c.translateBy(x: 0, y: v.bounds.height); c.scaleBy(x: 1, y: -1) }
-        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: v.isFlipped)
-        v.draw(v.bounds)
-        NSGraphicsContext.restoreGraphicsState()
-        v.layer?.sublayers?.forEach { $0.render(in: c) }
-        try? NSBitmapImageRep(cgImage: c.makeImage()!).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(folder)/\(name).png"))
-    }
-    for s in MarkerStyle.allCases {
-        let v = PreviewText(s); v.frame = NSRect(x: 0, y: 0, width: 420, height: 56)
-        for i in 0..<19 { v.advance(still: true); save(v, String(format: "look-%@-%02d", s.rawValue, i)) }
-    }
+/// Pictures of the player and the settings, drawn by the app's own code: READOUT_SHOTS=folder ./build.sh test readout
+@MainActor func shoot(_ view: some View, _ name: String, _ folder: String, wait: Double = 1.2) {
+    let w = NSWindow(contentRect: NSRect(x: -5000, y: -5000, width: 540, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
+    let v = NSHostingView(rootView: view); w.contentView = v; w.isReleasedWhenClosed = false; w.backgroundColor = .clear; w.isOpaque = false
+    w.setContentSize(v.fittingSize); w.orderFrontRegardless(); RunLoop.main.run(until: Date().addingTimeInterval(wait))
+    let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!; v.cacheDisplay(in: v.bounds, to: rep)
+    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(folder)/\(name).png")); w.close()
 }

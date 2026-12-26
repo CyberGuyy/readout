@@ -3,6 +3,7 @@ import AppKit
 import Combine
 import CoreAudio
 import SwiftUI
+import VoiceCore
 
 struct Entry: Identifiable, Equatable {
     enum Kind: Equatable { case said, note, file(URL), problem, help }
@@ -16,7 +17,9 @@ struct Entry: Identifiable, Equatable {
     @Published private(set) var page: URL?      // the file being written, if one is open
     @AppStorage("readNotes") var readNotes = true
     @AppStorage("muteMic") var muteMic = false
-    let reader = Reader(), box = Box()
+    /// Until a voice is chosen here, it's whichever one Readout uses.
+    let reader = Reader(lingers: false, speed: 1.2, borrowing: UserDefaults(suiteName: "local.readout.app")), box = Box()
+    private var floor: Floor!
     let home: URL
     private var backedUp = false
 
@@ -27,7 +30,7 @@ struct Entry: Identifiable, Equatable {
         self.home = home
         box.onReturn = { [weak self] in self?.pressedReturn() }
         box.onEscape = { [weak self] in self?.reader.stop() }
-        reader.talking = { [weak self] on in
+        floor = Floor("Dive Radio", reader) { [weak self] on in
             guard let self else { return }
             on && self.muteMic && Mic.onSpeakers ? Mic.mute() : Mic.restore()
         }
@@ -162,7 +165,7 @@ final class Box: NSTextView {
         super.init(frame: NSRect(x: 0, y: 0, width: 300, height: 40), textContainer: room)
         keep = storage
         isRichText = false; allowsUndo = true; drawsBackground = false
-        font = .systemFont(ofSize: 15); textColor = .white; insertionPointColor = NSColor(lavender)
+        font = .systemFont(ofSize: 15); textColor = .white; insertionPointColor = NSColor(Look.accent)
         typingAttributes = [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.white]
         // What's typed has to arrive exactly as typed.
         isAutomaticQuoteSubstitutionEnabled = false; isAutomaticDashSubstitutionEnabled = false; isAutomaticTextReplacementEnabled = false

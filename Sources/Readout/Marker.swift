@@ -1,6 +1,7 @@
 // The five looks for following along, drawn the same way on screen and in the Settings previews.
 import AppKit
 import SwiftUI
+import VoiceCore
 
 enum MarkerStyle: String, CaseIterable, Identifiable {
     case box, underline, highlighter, sentence, spotlight
@@ -30,7 +31,6 @@ struct MarkerShape: Equatable {
 final class MarkerLayer: CALayer {
     private let dim = CAShapeLayer(), wide = CAShapeLayer(), word = CAShapeLayer()
     private var last: (shape: MarkerShape, style: MarkerStyle)?
-    private static let tint = NSColor(red: 0xB1 / 255, green: 0x9D / 255, blue: 1, alpha: 1)
 
     override init() {
         super.init()
@@ -57,7 +57,7 @@ final class MarkerLayer: CALayer {
         let glide = !still && before.map { abs($0.midY - now.midY) < now.height * 0.4 } ?? false
         last = (s, style)
 
-        let color = Self.tint, strength: Float = s.paused ? 0.45 : 1
+        let color = NSColor(Look.accent), strength: Float = s.paused ? 0.45 : 1
         func rounded(_ rects: [CGRect], _ radius: CGFloat) -> CGPath {
             let p = CGMutablePath()
             for r in rects where r.width > 0 && r.height > 0 { let k = min(radius, r.width / 2, r.height / 2); p.addRoundedRect(in: r, cornerWidth: k, cornerHeight: k) }
@@ -126,85 +126,5 @@ final class MarkerLayer: CALayer {
             if let l = out.last, abs(l.midY - w.midY) < min(l.height, w.height) * 0.5, w.minX >= l.minX - 2 { out[out.count - 1] = l.union(w) } else { out.append(w) }
         }
         return out
-    }
-}
-
-// MARK: - Settings preview
-
-/// A sentence with the marker running through it.
-final class PreviewText: NSView {
-    static let sample = "The build is done and every check passes. Should I delete the old backups, or keep them until Friday?"
-    var style: MarkerStyle { didSet { marker.clear() } }
-    private let storage: NSTextStorage, layout = NSLayoutManager(), box = NSTextContainer(), marker = MarkerLayer()
-    private(set) var step = 0
-    private var timer: Timer?
-    private let words: [(range: NSRange, sentence: Int)]
-
-    init(_ style: MarkerStyle) {
-        self.style = style
-        let p = NSMutableParagraphStyle(); p.lineSpacing = 6
-        storage = NSTextStorage(string: Self.sample, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor(white: 1, alpha: 0.9), .paragraphStyle: p])
-        var n = 0
-        words = Match.words(Self.sample).map { w in defer { if ".?!".contains(w.text.last!) { n += 1 } }; return (NSRange(w.range, in: Self.sample), n) }
-        super.init(frame: .zero)
-        box.lineFragmentPadding = 0
-        layout.addTextContainer(box); storage.addLayoutManager(layout)
-        wantsLayer = true
-        layer?.addSublayer(marker)
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
-
-    override func viewDidMoveToWindow() {
-        timer?.invalidate(); timer = nil
-        guard window != nil else { return }
-        let t = Timer(timeInterval: 0.27, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.advance() } }
-        RunLoop.main.add(t, forMode: .common); timer = t
-    }
-    func advance(still: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) {
-        step = (step + 1) % words.count
-        mark(still: still)
-    }
-    func mark(still: Bool) {
-        box.size = NSSize(width: max(50, bounds.width - 8), height: 500)
-        func rect(_ r: NSRange) -> CGRect { layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: r, actualCharacterRange: nil), in: box).offsetBy(dx: 4, dy: 6) }
-        let mine = words.indices.filter { words[$0].sentence == words[step].sentence }
-        // Line spacing is part of the measured height; the marker wants just the letters.
-        let rects = mine.map { i -> CGRect in var r = rect(words[i].range); r.size.height = 16; return r }
-        marker.show(MarkerShape(words: rects, at: step - mine[0], window: bounds), style, still: still)
-    }
-    override func draw(_ dirty: NSRect) {
-        box.size = NSSize(width: max(50, bounds.width - 8), height: 500)
-        layout.drawGlyphs(forGlyphRange: layout.glyphRange(for: box), at: NSPoint(x: 4, y: 6))
-    }
-}
-
-struct MarkerPreview: NSViewRepresentable {
-    let style: MarkerStyle
-    func makeNSView(context: Context) -> PreviewText { PreviewText(style) }
-    func updateNSView(_ v: PreviewText, context: Context) { if v.style != style { v.style = style } }
-}
-
-struct StyleRow: View {
-    let style: MarkerStyle, chosen: Bool
-    let choose: () -> Void
-    @State private var over = false
-    var body: some View {
-        Button(action: choose) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text(style.name).fontWeight(.semibold)
-                    Text(style.note).foregroundStyle(.secondary)
-                    Spacer()
-                    if chosen { Image(systemName: "checkmark").fontWeight(.bold).foregroundStyle(lavender) }
-                }.padding(.horizontal, 4)
-                MarkerPreview(style: style).frame(height: 52).allowsHitTesting(false).accessibilityHidden(true)
-            }
-            .padding(.horizontal, 10).padding(.vertical, 8).contentShape(Rectangle())
-            .background(RoundedRectangle(cornerRadius: 10).fill(chosen ? lavender.opacity(0.1) : .white.opacity(over ? 0.05 : 0)))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(chosen ? lavender.opacity(0.6) : .white.opacity(0.08)))
-        }
-        .buttonStyle(.plain).onHover { over = $0 }
-        .accessibilityLabel("\(style.name). \(style.note)").accessibilityAddTraits(chosen ? .isSelected : [])
     }
 }

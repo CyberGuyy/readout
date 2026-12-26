@@ -1,6 +1,13 @@
 // Dive Radio: a small window where Skydive speaks aloud, takes notes and makes files.
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
+import VoiceCore
+
+// Skydive's instructions tell it to look for the purple outline, so this colour has to stay purple.
+Look.accent = Color(red: 0xB1 / 255, green: 0x9D / 255, blue: 1)
+Look.ink = Color(red: 0.075, green: 0.075, blue: 0.09)
+Shortcut.standard = Shortcut(code: kVK_ANSI_S, mods: optionKey)
 
 @MainActor final class App: NSObject, NSApplicationDelegate {
     let radio = Radio()
@@ -37,16 +44,12 @@ import SwiftUI
     }
 
     @objc func openSettings() {
-        if settings == nil {
-            let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(radio: radio, reader: radio.reader)))
-            w.title = "Dive Radio settings"; w.styleMask = [.titled, .closable, .fullSizeContentView]; w.titlebarAppearsTransparent = true; w.isReleasedWhenClosed = false
-            w.appearance = NSAppearance(named: .darkAqua); w.center(); settings = w
-        }
+        if settings == nil { settings = settingsWindow("Dive Radio settings", SettingsView(radio: radio)) }
         NSApp.activate(); settings?.makeKeyAndOrderFront(nil)
     }
 }
 
-#if !TESTS
+#if !CHECKS
 let delegate = MainActor.assumeIsolated { App() }
 MainActor.assumeIsolated {
     NSApplication.shared.delegate = delegate
@@ -54,5 +57,5 @@ MainActor.assumeIsolated {
     NSApplication.shared.run()
 }
 #else
-MainActor.assumeIsolated { runTests() }
+MainActor.assumeIsolated { runChecks() }
 #endif

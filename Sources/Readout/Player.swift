@@ -1,224 +1,207 @@
-// Fetches clips a little ahead of time and plays them, with live speed, pause and skip.
-import AVFoundation
+// The strip that floats while Readout reads: the words themselves, big, with the one being said marked.
 import SwiftUI
+import VoiceCore
 
-struct Clip { let buffer: AVAudioPCMBuffer; let speed: Double; let times: [Double]?; let fellBack: String? }
-
-@MainActor final class Reader: ObservableObject {
-    enum State: Equatable { case idle, looking, playing, paused, finished, message(String) }
-
-    @Published var state: State = .idle
-    @Published var line = ""
-    @Published var index = 0
-    @Published var clips: [String] = []
-    @Published var notice: String?
-    var follow: (Cue?) -> Void = { _ in }   // told which words on screen are being spoken, or nil when there are none
-    private var spots: [[Spot?]] = [], pauses: [Double] = []
-    @Published var voices: [Voice] = Voice.kokoro
-    @Published private(set) var voice: Voice
-    @AppStorage("speed") var speed = 1.5 { willSet { objectWillChange.send() } didSet { applySpeed() } }
-    @AppStorage("usageMonth") private var usageMonth = ""
-    @AppStorage("usageGrok") private var grokCharacters = 0
-    @AppStorage("usageEleven") private var elevenCredits = 0
-
-    private var trying: Voice?   // a voice being sampled in Settings, without choosing it
-    private var cache: [Int: Task<Clip, Error>] = [:]
-    private var run: Task<Void, Never>?
-    private var ticker: Timer?
-    private var playing: Clip?
-    private let engine = AVAudioEngine(), node = AVAudioPlayerNode(), stretch = AVAudioUnitTimePitch()
-    var muted = false { didSet { engine.mainMixerNode.outputVolume = muted ? 0 : 1 } }
-    static let speedRange = 0.7...2.5
-
-    init() {
-        voice = UserDefaults.standard.data(forKey: "chosenVoice").flatMap { try? JSONDecoder().decode(Voice.self, from: $0) } ?? .standard
-        engine.attach(node); engine.attach(stretch)
-        engine.connect(node, to: stretch, format: audioFormat)
-        engine.connect(stretch, to: engine.mainMixerNode, format: audioFormat)
-        // Plugging in or taking out headphones stops the engine; pick the clip up again.
-        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { if let self, self.state == .playing { self.play(from: self.index) } }
+/// Words that wrap like text, each its own view, so the mark can glide from one to the next.
+private struct Wrap: Layout {
+    var gap: CGFloat = 5.5, line: CGFloat = 5
+    private func place(_ width: CGFloat, _ views: Subviews) -> (spots: [CGPoint], size: CGSize) {
+        var x: CGFloat = 0, y: CGFloat = 0, tall: CGFloat = 0, wide: CGFloat = 0, spots: [CGPoint] = []
+        for v in views {
+            let s = v.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            if x > 0, x + s.width > width { x = 0; y += tall + line; tall = 0 }
+            spots.append(CGPoint(x: x, y: y)); x += s.width + gap; tall = max(tall, s.height); wide = max(wide, x - gap)
         }
+        return (spots, CGSize(width: wide, height: y + tall))
     }
-
-    func choose(_ v: Voice) {
-        voice = v; cache.removeAll()
-        UserDefaults.standard.set(try? JSONEncoder().encode(v), forKey: "chosenVoice")
-        warmUp()
+    func sizeThatFits(proposal p: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { place(p.width ?? 400, subviews).size }
+    func placeSubviews(in b: CGRect, proposal p: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (v, s) in zip(subviews, place(b.width, subviews).spots) { v.place(at: CGPoint(x: b.minX + s.x, y: b.minY + s.y), proposal: ProposedViewSize(width: b.width, height: nil)) }
     }
-    func sample(_ v: Voice) {
-        start(["The build is done and all the checks pass. One thing needs you: should I delete the old backups, or keep them until Friday?"], with: v)
-    }
-    /// Loads the on-device voice ahead of the first sentence.
-    func warmUp() { if voice.engine == .kokoro { Task { try? await Kokoro.shared.ready() } } }
+}
 
-    func loadVoices() async {
-        let eleven = (try? await Eleven.voices()) ?? voices.filter { $0.engine == .eleven }
-        voices = Voice.kokoro + eleven + (Grok.key == nil ? [] : Voice.grok) + [.mac]
-    }
-
-    var usage: String? {
-        guard usageMonth == Self.month else { return nil }
-        var parts: [String] = []
-        if elevenCredits > 0 { parts.append("\(elevenCredits.formatted()) ElevenLabs credits") }
-        if grokCharacters > 0 { parts.append(String(format: "about $%.2f on Grok", Double(grokCharacters) * 15 / 1_000_000)) }
-        return parts.isEmpty ? nil : "Used this month: " + parts.joined(separator: " and ") + "."
-    }
-    private static var month: String { Date().formatted(.iso8601.year().month()) }
-
-    // MARK: Controls
-
-    func start(_ new: [String], with v: Voice? = nil) { start(new.map { Passage(text: $0) }, with: v) }
-    func start(_ new: [Passage], with v: Voice? = nil) {
-        trying = v
-        halt(); cache.values.forEach { $0.cancel() }; cache = [:]
-        clips = new.map(\.text); spots = new.map(\.spots); pauses = new.map(\.pause); notice = nil
-        play(from: 0)
-    }
-    func pause() { guard state == .playing else { return }; node.pause(); state = .paused }   // the ticker carries on, so the marker stays put while David scrolls
-    func resume() {
-        guard state == .paused else { return }
-        if engine.isRunning, playing != nil { node.play(); state = .playing } else { play(from: index) }
-    }
-    func toggle() { state == .playing ? pause() : (state == .finished ? play(from: 0) : resume()) }
-    func skip(_ by: Int) {
-        guard !clips.isEmpty else { return }
-        let to = index + by
-        if to >= clips.count { finish() } else { play(from: max(0, to)) }
-    }
-    func close() { halt(); cache.values.forEach { $0.cancel() }; cache = [:]; clips = []; state = .idle }
-    func say(_ message: String) { halt(); clips = []; state = .message(message) }
-    func nudge(_ by: Double) { speed = min(max(((speed + by) * 10).rounded() / 10, Self.speedRange.lowerBound), Self.speedRange.upperBound) }
-
-    private func halt() { run?.cancel(); run = nil; ticker?.invalidate(); node.stop(); playing = nil; follow(nil) }
-    private func finish() { halt(); state = .finished; line = "Done" }
-    private func applySpeed() { if let p = playing { stretch.rate = Float(speed / p.speed) } }
-
-    // MARK: Playback
-
-    private func play(from i: Int) {
-        halt()
-        index = i; state = .playing; line = Script.sentences(clips[i]).first ?? clips[i]
-        run = Task { [weak self] in
-            var at = i
-            while let self, !Task.isCancelled, at < self.clips.count {
-                self.index = at
-                let current = self.fetch(at)
-                for ahead in 1...3 where at + ahead < self.clips.count { _ = self.fetch(at + ahead) }
-                do {
-                    let clip = try await current.value
-                    if Task.isCancelled { return }
-                    if let why = clip.fellBack { self.notice = why }
-                    try await self.sound(clip)
-                } catch {
-                    if !Task.isCancelled { self.cache[at] = nil; self.say(error.localizedDescription) }
-                    return
-                }
-                at += 1
-            }
-            if let self, !Task.isCancelled { self.finish() }
-        }
-    }
-
-    private func sound(_ clip: Clip) async throws {
-        if !engine.isRunning { engine.prepare(); try engine.start() }
-        playing = clip
-        applySpeed()
-        // The line tracker needs positions relative to this clip, so restart the player's clock.
-        node.stop()
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            node.scheduleBuffer(clip.buffer, completionCallbackType: .dataPlayedBack) { _ in done.resume() }
-            if state == .playing { node.play() }
-            tick()
-        }
-    }
-
-    private func fetch(_ i: Int) -> Task<Clip, Error> {
-        if let t = cache[i] { return t }
-        let text = clips[i], pause = i < pauses.count ? pauses[i] : 0, v = trying ?? voice
-        let before = i > 0 ? clips[i - 1] : nil, after = i + 1 < clips.count ? clips[i + 1] : nil
-        let range = v.speeds, want = min(max(speed, range.lowerBound), range.upperBound)
-        let t = Task { () -> Clip in
-            do {
-                let r = try await self.render(text, v, want, before, after)
-                return Clip(buffer: self.rest(r.0, pause, want), speed: want, times: r.1, fellBack: nil)
-            } catch {
-                try Task.checkCancellation()
-                var why = error is VoiceError ? error.localizedDescription : "\(v.engine.name) couldn't be reached"
-                if v.engine != .kokoro, v.engine != .mac, let r = try? await self.render(text, .standard, want) {
-                    return Clip(buffer: self.rest(r.0, pause, want), speed: want, times: r.1, fellBack: why + ", so this is \(Voice.standard.name) instead.")
-                }
-                if v.engine == .kokoro, !(error is VoiceError) { why = "This voice isn't ready yet" }
-                return Clip(buffer: self.rest(try await MacVoice.speak(Pronounce.text(text)), pause, 1), speed: 1, times: nil, fellBack: why + ", so this is the Mac's voice.")
+struct PromptView: View {
+    let prompt: Prompt, marked: Bool
+    @Namespace private var space
+    @Environment(\.accessibilityReduceMotion) private var still
+    var body: some View {
+        Wrap {
+            ForEach(prompt.words.indices, id: \.self) { i in
+                let on = marked && i == prompt.at
+                Text(prompt.words[i]).font(.system(size: 18, weight: .medium, design: .serif)).lineLimit(1).truncationMode(.middle)
+                    .foregroundStyle(on ? Look.ink : .white)
+                    .background { if on { RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Look.accent).padding(.horizontal, -3.5).padding(.vertical, -1).matchedGeometryEffect(id: "mark", in: space) } }
+                    .zIndex(on ? 0 : 1)
             }
         }
-        cache[i] = t
-        return t
+        .animation(still ? nil : .spring(duration: 0.22, bounce: 0.2), value: prompt.at)
+        .accessibilityElement(children: .ignore).accessibilityLabel(prompt.words.joined(separator: " "))
     }
+}
 
-    /// Adds silence after a clip, long enough that it's still a real pause at the chosen speed.
-    private func rest(_ b: AVAudioPCMBuffer, _ seconds: Double, _ rendered: Double) -> AVAudioPCMBuffer {
-        let extra = AVAudioFrameCount(seconds * speed / rendered * 24_000), n = Int(b.frameLength)
-        guard extra > 0, let out = AVAudioPCMBuffer(pcmFormat: audioFormat, frameCapacity: b.frameLength + extra) else { return b }
-        out.frameLength = b.frameLength + extra
-        out.floatChannelData![0].update(from: b.floatChannelData![0], count: n)
-        (out.floatChannelData![0] + n).update(repeating: 0, count: Int(extra))
-        return out
-    }
-
-    private func render(_ written: String, _ v: Voice, _ speed: Double, _ before: String? = nil, _ after: String? = nil) async throws -> (AVAudioPCMBuffer, [Double]?) {
-        let text = Pronounce.text(written)
-        let (buffer, times) = try await speak(text, v, speed, before.map(Pronounce.text), after.map(Pronounce.text))
-        return (buffer, Timing.carry(written, text, times ?? Timing.guess(text, Double(buffer.frameLength) / 24_000)))
-    }
-
-    private func speak(_ text: String, _ v: Voice, _ speed: Double, _ before: String?, _ after: String?) async throws -> (AVAudioPCMBuffer, [Double]?) {
-        switch v.engine {
-        case .kokoro: return try await Kokoro.shared.speak(text, voice: v.key, speed: speed)
-        case .mac: return (try await MacVoice.speak(text), nil)
-        case .eleven:
-            let (b, times, credits) = try await Eleven.speak(text, voice: v.key, turbo: v.turbo, speed: speed, before: before, after: after)
-            count { elevenCredits += credits }
-            return (b, times)
-        case .grok:
-            let b = try await Grok.speak(text, voice: v.key, speed: speed)
-            count { grokCharacters += text.count }
-            return (b, nil)
-        }
-    }
-
-    private func count(_ add: () -> Void) {
-        if usageMonth != Self.month { usageMonth = Self.month; grokCharacters = 0; elevenCredits = 0 }
-        add()
-    }
-
-    /// Works out which word is being heard, then shows its sentence in the player and marks it on screen.
-    private func tick() {
-        ticker?.invalidate()
-        guard let clip = playing, index < clips.count else { return }
-        let text = clips[index], places = index < spots.count ? spots[index] : []
-        let starts = clip.times ?? Timing.guess(text, Double(clip.buffer.frameLength) / 24_000)
-        var lines: [String] = [], cues: [(words: [Spot], at: Int)?] = []
-        for s in Script.sentences(text) {
-            let first = lines.count, n = Match.words(s).count
-            let mine = (first..<first + n).map { $0 < places.count ? places[$0] : nil }, known = mine.compactMap { $0 }
-            for i in 0..<n { lines.append(s); cues.append(known.count == n ? (known, i) : nil) }
-        }
-        // Bluetooth headphones play a moment late, so the marker waits for them.
-        let late = engine.outputNode.presentationLatency
-        var word = 0
-        let t = Timer(timeInterval: 0.04, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                if self.state == .playing, let r = self.node.lastRenderTime, let p = self.node.playerTime(forNodeTime: r) {
-                    let heard = Double(p.sampleTime) / 24_000 - (late - 0.04) * self.speed / clip.speed
-                    word = max(0, (starts.firstIndex { $0 > heard } ?? starts.count) - 1)
-                    if word < lines.count, self.line != lines[word] { self.line = lines[word] }
+/// Lines of text not there yet, with the mark looking along them.
+private struct Looking: View {
+    @Environment(\.accessibilityReduceMotion) private var still
+    var body: some View {
+        TimelineView(.animation(paused: still)) { t in
+            Canvas { c, size in
+                let at = still ? 0.3 : (t.date.timeIntervalSinceReferenceDate / 1.1).truncatingRemainder(dividingBy: 1), line = at < 0.5 ? 0 : 1
+                for (i, w) in [1.0, 0.62].enumerated() {
+                    c.fill(Path(roundedRect: CGRect(x: 0, y: 7 + CGFloat(i) * 27, width: size.width * w, height: 8), cornerRadius: 4), with: .color(.white.opacity(0.2)))
+                    if i == line {
+                        let along = (at - Double(i) * 0.5) * 2
+                        c.fill(Path(roundedRect: CGRect(x: (size.width * w - 70) * along, y: 2 + CGFloat(i) * 27, width: 70, height: 18), cornerRadius: 5), with: .color(Look.accent))
+                    }
                 }
-                self.follow((word < cues.count ? cues[word] : nil).map { Cue(words: $0.words, at: $0.at, paused: self.state == .paused) })
             }
+        }.accessibilityLabel("Looking at your screen")
+    }
+}
+
+/// How far along it is, drawn as the text itself: one dash for each thing to say, as long as it is. Click one to go there.
+private struct Dashes: View {
+    @ObservedObject var reader: Reader
+    @State private var over = false
+    var body: some View {
+        GeometryReader { g in
+            let sizes = reader.queue.map { max(12, Double($0.text.count)) }, total = max(1, sizes.reduce(0, +)), n = sizes.count
+            let gap = n > 40 ? 0.0 : n > 16 ? 1.5 : 3.0, wide = max(1, g.size.width - gap * Double(max(0, n - 1)))
+            let ends = sizes.reduce(into: [0.0]) { $0.append($0.last! + $1 / total * wide) }
+            let done = reader.state == .finished ? Double(n) : Double(reader.index) + Double(reader.word) / Double(max(1, reader.index < n ? Match.words(reader.queue[reader.index].text).count : 1))
+            Canvas { c, size in
+                let tall = over ? 8.0 : 5.0
+                for i in 0..<n {
+                    let r = CGRect(x: ends[i] + gap * Double(i), y: (size.height - tall) / 2, width: ends[i + 1] - ends[i], height: tall), p = Path(roundedRect: r, cornerRadius: gap == 0 ? 0 : min(tall / 2, r.width / 2))
+                    c.fill(p, with: .color(.white.opacity(0.22)))
+                    let part = min(1, max(0, done - Double(i)))
+                    if part > 0 { c.drawLayer { l in l.clip(to: p); l.fill(Path(CGRect(x: r.minX, y: r.minY, width: r.width * part, height: tall)), with: .color(Look.accent)) } }
+                }
+            }
+            .clipShape(Capsule()).contentShape(Rectangle())
+            .onTapGesture { at in reader.jump(to: (0..<n).last { ends[$0] + gap * Double($0) <= at.x } ?? 0) }
         }
-        RunLoop.main.add(t, forMode: .common)
-        ticker = t
+        .frame(height: 28).onHover { over = $0 }
+        .accessibilityElement().accessibilityLabel("Progress").accessibilityValue("\(reader.index + 1) of \(reader.queue.count)")
+        .accessibilityAdjustableAction { reader.skip($0 == .increment ? 1 : -1) }
+    }
+}
+
+@MainActor final class Source: ObservableObject {
+    @Published var app: NSRunningApplication?   // what's being read
+}
+
+struct PlayerView: View {
+    @ObservedObject var reader: Reader
+    @ObservedObject var source: Source
+    let settings: () -> Void
+    var hover: (Bool) -> Void = { _ in }
+    static let width: CGFloat = 480
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                Group {
+                    switch reader.state {
+                    case .looking: Looking().frame(height: 54)
+                    case .message(let m): Text(m).font(.system(size: 17, weight: .medium, design: .serif)).lineSpacing(4).fixedSize(horizontal: false, vertical: true).frame(minHeight: 28)
+                    default:
+                        // Always two lines tall, so the strip doesn't jump about while it reads.
+                        PromptView(prompt: prompt, marked: reader.state != .finished).id([reader.index, prompt.page])
+                            .transition(.asymmetric(insertion: .offset(y: 10).combined(with: .opacity), removal: .identity))
+                            .frame(minHeight: 54, alignment: .topLeading)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .topLeading).padding(.leading, 3)
+                IconButton(symbol: "xmark", label: "Stop and close", size: 12) { reader.stop() }.padding(.top, -3).padding(.trailing, -4)
+            }
+            .animation(.spring(duration: 0.28, bounce: 0.2), value: [reader.index, prompt.page])
+            if let n = reader.notice { Label(n, systemImage: "exclamationmark.triangle.fill").font(.system(size: 13)).foregroundStyle(.white).fixedSize(horizontal: false, vertical: true) }
+            if !reader.queue.isEmpty { controls }
+        }
+        .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 10).frame(width: Self.width)
+        .foregroundStyle(.white)
+        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Look.ink))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(.white.opacity(0.14)))
+        .environment(\.colorScheme, .dark).onHover(perform: hover)
+    }
+
+    private var prompt: Prompt { reader.index < reader.queue.count ? Prompt(reader.queue[reader.index].text, word: reader.word) : Prompt("", word: 0) }
+
+    private var controls: some View {
+        HStack(spacing: 2) {
+            if let app = source.app, let icon = app.icon {
+                Button { app.activate() } label: { Image(nsImage: icon).resizable().frame(width: 28, height: 28).contentShape(Rectangle()) }
+                    .buttonStyle(Press()).help("Go to \(app.localizedName ?? "the app")").accessibilityLabel("Go to \(app.localizedName ?? "the app") being read").padding(.trailing, 6)
+            }
+            IconButton(symbol: "backward.fill", label: "Back") { reader.skip(-1) }
+            Button { reader.toggle() } label: {
+                Image(systemName: reader.state == .playing ? "pause.fill" : reader.state == .finished ? "arrow.counterclockwise" : "play.fill")
+                    .contentTransition(.symbolEffect(.replace)).font(.system(size: 15, weight: .bold)).foregroundStyle(Look.ink)
+                    .frame(width: 44, height: 32).background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Look.accent)).contentShape(Rectangle())
+            }.buttonStyle(Press()).help("\(reader.state == .playing ? "Pause" : reader.state == .finished ? "Read it again" : "Carry on") (\(Shortcut.current.label))")
+                .accessibilityLabel(reader.state == .playing ? "Pause" : reader.state == .finished ? "Read it again" : "Carry on")
+            IconButton(symbol: "forward.fill", label: "Skip") { reader.skip(1) }
+            Dashes(reader: reader).padding(.horizontal, 8)
+            SpeedStepper(reader: reader)
+            IconButton(symbol: "gearshape.fill", label: "Settings", action: settings).padding(.trailing, -4)
+        }
+    }
+}
+
+/// Floats over everything without taking keyboard focus from the app being read.
+final class PlayerPanel: NSPanel {
+    private var host: NSHostingView<PlayerView>!
+    private var leaving = 0
+    private var still: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    init(reader: Reader, source: Source, settings: @escaping () -> Void, hover: @escaping (Bool) -> Void) {
+        super.init(contentRect: NSRect(x: 0, y: 0, width: PlayerView.width, height: 130), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        host = NSHostingView(rootView: PlayerView(reader: reader, source: source, settings: settings, hover: hover))
+        contentView = host
+        isOpaque = false; backgroundColor = .clear; hasShadow = true
+        level = .statusBar; hidesOnDeactivate = false; isMovableByWindowBackground = true
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        title = "Readout player"
+    }
+    override var canBecomeKey: Bool { false }
+    override func sendEvent(_ e: NSEvent) {
+        super.sendEvent(e)
+        if e.type == .leftMouseUp, isVisible { UserDefaults.standard.set([frame.midX, frame.maxY], forKey: "playerTop") }
+    }
+
+    /// Drops in from the top of the screen; `fit` alone just keeps it the right height for what it's showing.
+    func come() {
+        leaving += 1
+        let new = !isVisible
+        fit()
+        guard new else { alphaValue = 1; return }
+        let home = frame
+        if !still { setFrameOrigin(NSPoint(x: home.minX, y: home.minY + 14)) }
+        alphaValue = 0; orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { c in
+            c.duration = still ? 0 : 0.28; c.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 1.4, 0.4, 1)
+            animator().alphaValue = 1; animator().setFrame(home, display: true)
+        }
+    }
+    func go() {
+        guard isVisible else { return }
+        leaving += 1
+        let now = leaving
+        NSAnimationContext.runAnimationGroup({ c in c.duration = still ? 0 : 0.16; animator().alphaValue = 0 }) { [weak self] in
+            MainActor.assumeIsolated { if let self, self.leaving == now { self.orderOut(nil) } }
+        }
+    }
+
+    func fit() {
+        let size = host.fittingSize
+        if isVisible {
+            if abs(size.height - frame.height) > 0.5 { setFrame(NSRect(x: frame.minX, y: frame.maxY - size.height, width: size.width, height: size.height), display: true) }
+        } else if let s = NSScreen.main?.visibleFrame {
+            // Back where it was last dragged to, if that's still on screen; otherwise the top right corner.
+            func at(_ x: Double, _ top: Double) -> NSRect { NSRect(x: x - size.width / 2, y: top - size.height, width: size.width, height: size.height) }
+            var place = at(s.maxX - size.width / 2 - 12, s.maxY - 10)
+            if let p = UserDefaults.standard.array(forKey: "playerTop") as? [Double], p.count == 2, NSScreen.screens.contains(where: { $0.visibleFrame.contains(at(p[0], p[1])) }) { place = at(p[0], p[1]) }
+            setFrame(place, display: true)
+        }
+        invalidateShadow()
     }
 }
