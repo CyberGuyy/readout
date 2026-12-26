@@ -1,0 +1,429 @@
+// Works out what on screen is worth reading: selected text first, then the latest agent message
+// (plus any question it is asking), then the main text of the window, then OCR as a last resort.
+import AppKit
+import ApplicationServices
+import ScreenCaptureKit
+import Vision
+
+struct Block: Equatable {
+    enum Kind { case heading, text, item, code }
+    var kind: Kind
+    var text: String
+    var pieces: [Piece] = []   // where the text came from on screen, for following along
+    static func == (a: Block, b: Block) -> Bool { a.kind == b.kind && a.text == b.text }
+}
+
+struct Piece { let element: AXUIElement; let text: String }
+
+final class Node {
+    var role = "", subrole = "", value = "", title = "", desc = ""
+    var frame = CGRect.zero
+    var children: [Node] = []
+    var element: AXUIElement?
+    init(role: String, subrole: String = "", value: String = "", title: String = "", desc: String = "",
+         frame: CGRect = CGRect(x: 0, y: 0, width: 600, height: 20), children: [Node] = []) {
+        self.role = role; self.subrole = subrole; self.value = value; self.title = title; self.desc = desc
+        self.frame = frame; self.children = children
+    }
+}
+
+enum ReadError: LocalizedError {
+    case needsAccessibility, needsScreenRecording, noWindow, nothingFound
+    var errorDescription: String? {
+        switch self {
+        case .needsAccessibility: "Readout needs Accessibility access to see the text on screen."
+        case .needsScreenRecording: "This app hides its text, so Readout needs Screen Recording access to read it."
+        case .noWindow: "There's no window in front to read."
+        case .nothingFound: "I couldn't find anything to read here. Select some text and try again."
+        }
+    }
+}
+
+// MARK: - Reading the accessibility tree
+
+enum AX {
+    static func attr(_ e: AXUIElement, _ name: String) -> AnyObject? {
+        var v: AnyObject?
+        return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
+    }
+    static func element(_ e: AXUIElement, _ name: String) -> AXUIElement? {
+        guard let v = attr(e, name), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+        return (v as! AXUIElement)
+    }
+
+    private static let names = ["AXRole", "AXSubrole", "AXValue", "AXTitle", "AXDescription",
+                                "AXPosition", "AXSize", "AXChildren"] as CFArray
+
+    static func tree(_ root: AXUIElement, deadline: Date) -> Node {
+        var budget = 12_000
+        func build(_ e: AXUIElement, _ depth: Int) -> Node {
+            budget -= 1
+            let n = Node(role: ""); n.element = e; n.frame = .zero
+            var raw: CFArray?
+            guard AXUIElementCopyMultipleAttributeValues(e, names, [], &raw) == .success,
+                  let v = raw as? [AnyObject], v.count == 8 else { return n }
+            n.role = v[0] as? String ?? ""
+            n.subrole = v[1] as? String ?? ""
+            n.value = v[2] as? String ?? ""
+            n.title = v[3] as? String ?? ""
+            n.desc = v[4] as? String ?? ""
+            var p = CGPoint.zero, s = CGSize.zero
+            if CFGetTypeID(v[5]) == AXValueGetTypeID() { AXValueGetValue(v[5] as! AXValue, .cgPoint, &p) }
+            if CFGetTypeID(v[6]) == AXValueGetTypeID() { AXValueGetValue(v[6] as! AXValue, .cgSize, &s) }
+            n.frame = CGRect(origin: p, size: s)
+            if Pick.neverDescend.contains(n.role) || Pick.chrome.contains(n.subrole) || depth > 120 { return n }
+            for c in v[7] as? [AXUIElement] ?? [] where budget > 0 && Date() < deadline {
+                n.children.append(build(c, depth + 1))
+            }
+            return n
+        }
+        return build(root, 0)
+    }
+
+    static func selection(app: AXUIElement, tree: Node) -> String? {
+        if let f = element(app, "AXFocusedUIElement"), let s = attr(f, "AXSelectedText") as? String,
+           s.trimmed.count > 1 { return s }
+        guard let web = Pick.first(tree, where: { $0.role == "AXWebArea" })?.element,
+              let range = attr(web, "AXSelectedTextMarkerRange") else { return nil }
+        var out: AnyObject?
+        guard AXUIElementCopyParameterizedAttributeValue(web, "AXStringForTextMarkerRange" as CFString, range, &out) == .success,
+              let s = out as? String, s.trimmed.count > 1 else { return nil }
+        return s
+    }
+
+    /// The part of a big native text view (a terminal, a note) from the first visible line onward.
+    static func visibleText(_ n: Node) -> String {
+        guard let e = n.element, let r = attr(e, "AXVisibleCharacterRange"), CFGetTypeID(r) == AXValueGetTypeID() else { return n.value }
+        var range = CFRange()
+        AXValueGetValue(r as! AXValue, .cfRange, &range)
+        let s = n.value as NSString
+        guard range.location >= 0, range.location < s.length, range.length > 0 else { return n.value }
+        return s.substring(from: range.location)
+    }
+}
+
+// MARK: - Choosing what matters
+
+enum Pick {
+    static let neverDescend: Set<String> = ["AXMenuBar", "AXMenu", "AXToolbar", "AXScrollBar", "AXTextField", "AXTextArea", "AXComboBox", "AXColumn"]
+    static let chrome: Set<String> = ["AXLandmarkNavigation", "AXLandmarkBanner", "AXLandmarkContentInfo",
+                                      "AXLandmarkComplementary", "AXLandmarkSearch", "AXApplicationStatus",
+                                      "AXCloseButton", "AXMinimizeButton", "AXFullScreenButton"]
+    static let controls: Set<String> = ["AXButton", "AXPopUpButton", "AXMenuButton", "AXCheckBox", "AXRadioButton",
+                                        "AXSlider", "AXImage", "AXTabGroup", "AXDisclosureTriangle"]
+    static let agents: Set<String> = ["t3 code", "claude", "claude code", "chatgpt", "codex", "grok", "grok bot", "gemini", "assistant", "cursor"]
+
+    static func first(_ n: Node, where ok: (Node) -> Bool) -> Node? {
+        if ok(n) { return n }
+        for c in n.children { if let f = first(c, where: ok) { return f } }
+        return nil
+    }
+
+    static func rawText(_ n: Node) -> String {
+        if n.role == "AXStaticText" { return n.value.isEmpty ? n.desc : n.value }
+        if n.role == "AXListMarker" { return n.value.isEmpty ? n.title : n.value }
+        if n.children.isEmpty { return n.role == "AXHeading" || n.role == "AXLink" ? n.title : "" }
+        return n.children.map(rawText).joined()
+    }
+
+    static func pieces(_ n: Node) -> [Piece] {
+        if n.role == "AXStaticText" { return n.element.map { n.value.isEmpty ? [] : [Piece(element: $0, text: n.value)] } ?? [] }
+        return n.children.flatMap(pieces)
+    }
+
+    private static func isInline(_ n: Node) -> Bool {
+        if n.role == "AXStaticText" || n.role == "AXListMarker" { return true }
+        if n.role == "AXLink" || n.subrole.hasSuffix("StyleGroup") { return n.children.allSatisfy(isInline) }
+        return false
+    }
+
+    /// Flattens a subtree into paragraphs, headings, list items, code and spoken table rows.
+    static func blocks(_ root: Node) -> [(block: Block, frame: CGRect)] {
+        var out: [(Block, CGRect)] = []
+        func add(_ kind: Block.Kind, _ text: String, _ frame: CGRect, _ from: [Node]) {
+            let t = text.trimmed
+            if !t.isEmpty { out.append((Block(kind: kind, text: t, pieces: from.flatMap(pieces)), frame)) }
+        }
+        func walk(_ n: Node, _ inItem: Bool) {
+            if chrome.contains(n.subrole) || controls.contains(n.role) || neverDescend.contains(n.role) { return }
+            if n.subrole == "AXLandmarkRegion", n.desc == "Activity" { return }   // tool calls, not prose
+            if n.role == "AXHeading" {
+                if n.frame.width > 4 { add(.heading, rawText(n), n.frame, [n]) }
+                return
+            }
+            if n.role == "AXTable" { table(n); return }
+            if n.role == "AXStaticText" { add(inItem ? .item : .text, rawText(n), n.frame, [n]); return }
+            if n.subrole == "AXCodeStyleGroup" { add(.code, rawText(n), n.frame, [n]); return }
+
+            var run = "", marker = false, codeOnly = true, frame = CGRect.null, lastLine = CGRect.null, from: [Node] = []
+            func flush() {
+                let kind: Block.Kind = !run.trimmed.isEmpty && codeOnly ? .code : (marker || inItem ? .item : .text)
+                if !frame.isNull { add(kind, run, frame, from) }
+                run = ""; marker = false; codeOnly = true; frame = .null; from = []
+            }
+            let hasProse = n.children.contains { $0.role == "AXStaticText" }
+            for c in n.children {
+                // A file chip sitting inside a sentence is a button, but it is still part of the sentence.
+                let chip = hasProse && c.role == "AXButton" && c.frame.height < 28 && !run.trimmed.isEmpty
+                if isInline(c) || chip {
+                    // Separate lines sitting side by side in the tree are separate thoughts, unless a sentence just wrapped.
+                    if !frame.isNull, c.frame.minY >= lastLine.maxY - 1 {
+                        let ended = run.trimmed.last.map { ".!?:…".contains($0) } ?? true
+                        if ended || c.frame.minY - lastLine.maxY > lastLine.height * 0.8 { flush() } else if run.last?.isWhitespace == false { run += " " }
+                    }
+                    lastLine = c.frame
+                    if c.role == "AXListMarker" { marker = true }
+                    if c.subrole != "AXCodeStyleGroup", c.role != "AXListMarker", !rawText(c).trimmed.isEmpty { codeOnly = false }
+                    run += rawText(c); from.append(c)
+                    frame = frame.union(c.frame)
+                } else {
+                    flush()
+                    walk(c, inItem || marker || n.role == "AXList")
+                }
+            }
+            flush()
+        }
+        /// A tick or cross alone in a cell is the whole answer, so it has to be said.
+        func cell(_ s: String) -> String {
+            let bare = s.replacingOccurrences(of: "\u{FE0F}", with: "")
+            return ["✅": "yes", "✔": "yes", "✓": "yes", "❌": "no", "✗": "no", "✘": "no", "✖": "no", "⚠": "warning", "—": "none", "–": "none", "-": "none"][bare] ?? s
+        }
+        func table(_ n: Node) {
+            let rows = n.children.filter { $0.role == "AXRow" }
+                .map { row in (row.children.map { cell(rawText($0).trimmed) }, row.frame, row) }.filter { !$0.0.isEmpty }
+            guard let head = rows.first?.0, rows.count > 1 else {
+                rows.forEach { add(.item, $0.0.joined(separator: ", "), $0.1, [$0.2]) }; return
+            }
+            for (cells, frame, row) in rows.dropFirst() {
+                var line = cells[0]
+                if cells.count == 2 { line += ": " + cells[1] } else {
+                    line += ". " + cells.indices.dropFirst().filter { !cells[$0].isEmpty }
+                        .map { (($0 < head.count && !head[$0].isEmpty) ? head[$0] + ": " : "") + cells[$0] }.joined(separator: ". ")
+                }
+                add(.item, line, frame, [row])
+            }
+        }
+        walk(root, false)
+        return out
+    }
+
+    // MARK: Agent conversations
+
+    /// Chat apps label each message with a screen-reader-only heading ("You", "T3 Code", "ChatGPT said:").
+    static func conversation(_ root: Node) -> [Block]? {
+        struct Marker { let node: Node; let path: [Node]; let mine: Bool; let name: String }
+        var markers: [Marker] = [], labelled = false
+        func find(_ n: Node, _ path: [Node]) {
+            if n.desc == "Conversation" { labelled = true }
+            if n.role == "AXHeading" {
+                let name = rawText(n).trimmed.lowercased().replacingOccurrences(of: #"\s*(said|responded)?:?$"#, with: "", options: .regularExpression)
+                let said = rawText(n).range(of: #"(?i)\b(said|responded)\b"#, options: .regularExpression) != nil
+                if !name.isEmpty, n.frame.width <= 4 || said {
+                    markers.append(Marker(node: n, path: path, mine: name == "you", name: name))
+                }
+                return
+            }
+            for c in n.children { find(c, path + [n]) }
+        }
+        find(root, [])
+        let known = markers.contains { $0.mine || agents.contains($0.name) }
+        guard labelled || known, markers.contains(where: { !$0.mine }) else { return nil }
+
+        let marked = Set(markers.map { ObjectIdentifier($0.node) })
+        func count(_ n: Node) -> Int { (marked.contains(ObjectIdentifier(n)) ? 1 : 0) + n.children.reduce(0) { $0 + count($1) } }
+
+        var best: (blocks: [Block], shown: CGFloat)?
+        var last: [Block]?
+        for m in markers where !m.mine {
+            var body: [(block: Block, frame: CGRect)] = []
+            for holder in m.path.reversed() {
+                if count(holder) > 1 { break }
+                body = blocks(holder)
+                if !body.isEmpty { break }
+            }
+            if body.isEmpty { continue }
+            let found = body.map(\.block)
+            // Off-screen parts are reported with no height, so this measures only what David can see.
+            let shown = body.reduce(CGFloat(0)) { $0 + ($1.frame.width > 4 ? $1.frame.height : 0) }
+            if shown > 1 { last = found }
+            if shown > (best?.shown ?? 0) { best = (found, shown) }
+        }
+        guard let best, let last else { return nil }
+        // Normally the newest visible message; if an older one fills the window, that's the one being looked at.
+        let message = best.shown > root.frame.height * 0.45 ? best.blocks : last
+        return message + question(root)
+    }
+
+    /// An agent's multiple-choice question: a line of text followed by at least two wide, clickable options.
+    static func question(_ root: Node) -> [Block] {
+        var result: [Block] = []
+        func isOption(_ n: Node) -> Bool {
+            ["AXButton", "AXCheckBox", "AXRadioButton"].contains(n.role) && n.frame.width > 280 && n.frame.height > 20 && !optionParts(n).isEmpty
+        }
+        func optionParts(_ n: Node) -> [String] {
+            func texts(_ n: Node) -> [String] { n.role == "AXStaticText" ? [n.value.trimmed] : n.children.flatMap(texts) }
+            return texts(n).filter { !$0.isEmpty && $0.range(of: #"^(⌥|Alt\+)?\d$"#, options: .regularExpression) == nil }
+        }
+        func options(_ n: Node) -> [Node] { isOption(n) ? [n] : n.children.flatMap(options) }
+        func search(_ n: Node) {
+            guard result.isEmpty, !chrome.contains(n.subrole), !(n.subrole == "AXLandmarkRegion" && n.desc == "Activity") else { return }
+            for c in n.children { search(c) }
+            guard result.isEmpty else { return }
+            let opts = options(n)
+            guard opts.count >= 2, first(n, where: { $0.title.contains("question and its options") }) != nil
+                    || n.role == "AXRadioGroup" else { return }
+            let ask = blocks(n).map(\.block).filter { $0.text.count > 3 && !$0.text.hasPrefix("Ask anything") }
+            guard !ask.isEmpty else { return }
+            let choices = opts.filter { !$0.title.contains("question and its options") }
+            guard choices.count >= 2 else { return }
+            result = [Block(kind: .heading, text: "It's asking you a question")] + ask.map { Block(kind: .text, text: $0.text, pieces: $0.pieces) }
+            for (i, o) in choices.enumerated() {
+                result.append(Block(kind: .item, text: "Option \(i + 1): " + optionParts(o).joined(separator: ". "), pieces: pieces(o)))
+            }
+        }
+        search(root)
+        return result
+    }
+
+    // MARK: Any other window
+
+    /// Follows the branch holding most of the visible prose, so sidebars and toolbars drop out,
+    /// then reads from the first line in view.
+    static func mainText(_ root: Node) -> [Block]? {
+        let window = root.frame
+        func seen(_ f: CGRect) -> Bool { f.height > 1 && f.width > 4 && f.intersects(window) }
+        func weight(_ n: Node) -> Int { blocks(n).reduce(0) { $0 + (seen($1.frame) ? max(0, $1.block.text.count - 15) : 0) } }
+        var node = first(root) { $0.subrole == "AXLandmarkMain" } ?? root
+        var total = weight(node)
+        if total == 0 { node = root; total = weight(root) }
+        let goal = total
+        guard goal > 0 else { return nil }
+        while let next = node.children.map({ ($0, weight($0)) }).max(by: { $0.1 < $1.1 }), Double(next.1) >= Double(goal) * 0.6,
+              next.0.role != "AXStaticText", next.0.role != "AXHeading" { node = next.0 }
+        let all = blocks(node)
+        guard let start = all.firstIndex(where: { seen($0.frame) }) else { return nil }
+        return all[start...].map(\.block)
+    }
+
+    static func largeTextArea(_ root: Node) -> [Block]? {
+        var best: Node?
+        func find(_ n: Node) {
+            if n.role == "AXWebArea" { return }
+            if n.role == "AXTextArea", n.value.trimmed.count > 1, n.frame.width * n.frame.height > (best.map { $0.frame.width * $0.frame.height } ?? 0) { best = n }
+            n.children.forEach(find)
+        }
+        find(root)
+        guard let best, best.frame.width * best.frame.height > root.frame.width * root.frame.height * 0.3 else { return nil }
+        return plain(AX.visibleText(best))
+    }
+
+    static func plain(_ s: String) -> [Block] {
+        var out: [Block] = [], code: [String]? = nil, para: [String] = []
+        func flush() { if !para.isEmpty { out.append(Block(kind: .text, text: para.joined(separator: " "))); para = [] } }
+        for line in s.components(separatedBy: .newlines) {
+            let t = line.trimmed
+            if t.hasPrefix("```") {
+                if let c = code { out.append(Block(kind: .code, text: c.joined(separator: "\n"))); code = nil } else { flush(); code = [] }
+            } else if code != nil { code!.append(line)
+            } else if t.isEmpty { flush()
+            } else if t.range(of: #"^(#{1,6}|[-*•⏺]|\d+[.)])\s"#, options: .regularExpression) != nil {
+                flush()
+                out.append(Block(kind: t.hasPrefix("#") ? .heading : .item, text: t.replacingOccurrences(of: #"^(#{1,6}|[-*•⏺])\s+"#, with: "", options: .regularExpression)))
+            } else { para.append(t) }
+        }
+        flush()
+        if let c = code { out.append(Block(kind: .code, text: c.joined(separator: "\n"))) }
+        return out
+    }
+}
+
+// MARK: - OCR fallback
+
+enum OCR {
+    static func read(pid: pid_t, frame: CGRect?) async throws -> [Block] {
+        guard CGPreflightScreenCaptureAccess() else { throw ReadError.needsScreenRecording }
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        let mine = content.windows.filter { $0.owningApplication?.processID == pid && $0.windowLayer == 0 && $0.frame.height > 80 }
+        guard let win = mine.first(where: { frame != nil && abs($0.frame.minX - frame!.minX) < 3 && abs($0.frame.width - frame!.width) < 3 })
+                ?? mine.max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) else { throw ReadError.noWindow }
+        let config = SCStreamConfiguration()
+        config.width = Int(win.frame.width * 2); config.height = Int(win.frame.height * 2); config.showsCursor = false
+        let image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: win), configuration: config)
+        let size = win.frame.size
+        let lines = try recognise(image).compactMap { o -> (String, CGRect)? in
+            guard let t = o.topCandidates(1).first, t.confidence > 0.3 else { return nil }
+            let b = o.boundingBox
+            return (t.string, CGRect(x: b.minX * size.width, y: (1 - b.maxY) * size.height, width: b.width * size.width, height: b.height * size.height))
+        }
+        return mainColumn(lines)
+    }
+
+    static func recognise(_ image: CGImage) throws -> [VNRecognizedTextObservation] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.automaticallyDetectsLanguage = true
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        return request.results ?? []
+    }
+
+    /// Joins lines into paragraphs, then keeps the column around the longest paragraph.
+    static func mainColumn(_ lines: [(String, CGRect)]) -> [Block] {
+        var paras: [(text: String, frame: CGRect, last: CGRect)] = []
+        for (t, r) in lines.sorted(by: { $0.1.minY < $1.1.minY }) {
+            if let i = paras.lastIndex(where: { abs($0.last.minX - r.minX) < r.height * 1.5 && r.minY - $0.last.maxY < r.height * 0.8
+                && r.minY > $0.last.minY && abs($0.last.height - r.height) < r.height * 0.5 }) {
+                paras[i].text += " " + t; paras[i].frame = paras[i].frame.union(r); paras[i].last = r
+            } else { paras.append((t, r, r)) }
+        }
+        guard let main = paras.max(by: { $0.text.count < $1.text.count }), main.text.count > 15 else { return [] }
+        return paras.filter { p in
+            let overlap = min(p.frame.maxX, main.frame.maxX) - max(p.frame.minX, main.frame.minX)
+            return overlap >= p.frame.width * 0.5 && p.text.count > 2
+        }.sorted { $0.frame.minY < $1.frame.minY }.map { Block(kind: .text, text: $0.text) }
+    }
+}
+
+// MARK: - Entry point
+
+struct Capture { var blocks: [Block]; var source: String; var composer: AXUIElement? }
+
+func capture(app: NSRunningApplication) async throws -> Capture {
+    guard AXIsProcessTrusted() else { throw ReadError.needsAccessibility }
+    return try await Task.detached(priority: .userInitiated) {
+        let ax = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(ax, 2)
+        func snapshot() -> Node? {
+            guard let w = AX.element(ax, "AXFocusedWindow") ?? AX.element(ax, "AXMainWindow"),
+                  AX.attr(w, "AXRole") as? String != "AXApplication" else { return nil }   // what a locked screen gives instead of a window
+            return AX.tree(w, deadline: Date().addingTimeInterval(2.5))
+        }
+        func attempt(_ t: Node) -> Capture? {
+            if let s = AX.selection(app: ax, tree: t) { return Capture(blocks: Pick.plain(s), source: "selection") }
+            if let b = Pick.conversation(t) { return Capture(blocks: b, source: "message", composer: Pick.first(t) { $0.role == "AXTextArea" && $0.frame.minY > t.frame.midY }?.element) }
+            if let b = Pick.largeTextArea(t) { return Capture(blocks: b, source: "text area") }
+            if let b = Pick.mainText(t), b.reduce(0, { $0 + $1.text.count }) > 40 { return Capture(blocks: b, source: "window") }
+            return nil
+        }
+        if let t = snapshot(), let c = attempt(t) { return c }
+        // Electron apps and Chrome only build their text tree once asked.
+        AXUIElementSetAttributeValue(ax, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        if app.bundleIdentifier?.hasPrefix("com.google.Chrome") == true {
+            AXUIElementSetAttributeValue(ax, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        }
+        var tree: Node?
+        for _ in 0..<5 {
+            try await Task.sleep(for: .milliseconds(350))
+            tree = snapshot()
+            if let t = tree, let c = attempt(t) { return c }
+            if let t = tree, Pick.first(t, where: { $0.role == "AXWebArea" }) == nil { break }
+        }
+        guard tree != nil else { throw ReadError.noWindow }
+        let blocks = try await OCR.read(pid: app.processIdentifier, frame: tree?.frame)
+        guard !blocks.isEmpty else { throw ReadError.nothingFound }
+        return Capture(blocks: blocks, source: "picture of the window")
+    }.value
+}
+
+extension String {
+    var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{200B}\u{FFFC}\u{FEFF}"))) }
+}

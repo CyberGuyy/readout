@@ -1,0 +1,5 @@
+.build/
+vendor/
+# The certificate that signs both apps. Private to this Mac.
+signing/
+.DS_Store
