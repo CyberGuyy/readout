@@ -17,7 +17,7 @@ if [[ -n $test ]]; then
   # Side by side: the parts don't depend on each other. Each prints when it's done.
   jobs=()
   for a in $apps; do
-    parts=(all); [[ $a == Readout ]] && parts=(words sound voices controls app)
+    parts=(all); [[ $a == Readout ]] && parts=(words sound early voices controls app)
     for part in $parts; do
       # Settings are kept under the program's name, so each part gets a name, and settings, of its own.
       log=.build/checks/$a-$part.log me=.build/checks/debug/$a-$part

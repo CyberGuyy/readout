@@ -1,4 +1,5 @@
-// Run with ./build.sh test readout. In parts that don't depend on each other: words, sound, voices, controls and app.
+// Run with ./build.sh test readout. In parts that don't depend on each other: words, sound, early, voices, controls and app.
+// OFFLINE=1 stands in for ElevenLabs, so nothing is spent.
 import AppKit
 import AVFoundation
 import Foundation
@@ -137,6 +138,11 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
     has("every word has a place", ps.passages.count == ps.spots.count && zip(ps.passages, ps.spots).allSatisfy { p, spots in spots.count == Match.words(p.text).count && !spots.contains { $0 == nil } })
     has("places only move forward", ps.spots.flatMap { $0 }.compactMap { $0 }.filter { CFEqual($0.element, el(2)) }.map(\.range.location).reduce((-1, true)) { ($1, $0.1 && $1 > $0.0) }.1)
     same("letter timings", Timing.letters("Hi you", ["H", "i", " ", "y", "o", "u"], [0, 0.1, 0.2, 0.3, 0.4, 0.5]), [0, 0.3])
+    same("letter timings so far", Timing.letters("Hi you", ["H", "i", " ", "y"], [0, 0.1, 0.2, 0.3], partly: true), [0, 0.3])
+    same("but not of some other text", Timing.letters("Hi you", ["H", "o"], [0, 0.1], partly: true), nil)
+    same("opening sentence first", Kokoro.parts("The build is done and it passes. One. Two."), ["The build is done and it passes.", "One. Two."])
+    same("a tiny opening isn't left alone", Kokoro.parts("Done. The build passes and is ready. Next."), ["Done. The build passes and is ready.", "Next."])
+    same("one sentence stays whole", Kokoro.parts("Just the one sentence here."), ["Just the one sentence here."])
     same("sound timings", Timing.sounds("$5 now", normalized: "five dollars now", ids: [0, 50, 51, 16, 52, 16, 53, 4, 0], durations: [2, 2, 2, 1, 1, 1, 1, 0, 0], seconds: 10), [2, 9])
 
     let row = [CGRect(x: 0, y: 0, width: 30, height: 16), CGRect(x: 34, y: 1, width: 20, height: 14), CGRect(x: 0, y: 24, width: 50, height: 16)]
@@ -193,14 +199,54 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
         has("2x is about twice as fast (\(slow) then \(fast))", fast < slow * 0.65)
         }
         if part == "sound" { done() }
+        FakeEleven.standInIfOffline()
+        if part == nil || part == "all" || part == "early" {
+        // Speaking before the whole clip has arrived
+        URLProtocol.registerClass(FakeEleven.self)
+        r.speed = 1
+        let long = "The build is done and all the checks pass, so both of the apps now share one copy.", count = Match.words(long).count
+        let sound = Double(long.count) * FakeEleven.perLetter + 0.01
+        func fake(_ how: String) -> Voice { Voice(engine: .eleven, key: "fake-" + how, name: how, note: "") }
+        @MainActor func read(_ how: String) async -> (start: Double, last: Double, end: Double) {   // seconds from asking
+            let t = Date(); start([long], fake(how))
+            _ = await until(20) { r.started > t }; let first = r.started.timeIntervalSince(t)
+            _ = await until(20) { r.word == count - 1 || r.state == .finished }; let last = Date().timeIntervalSince(t)
+            _ = await until(20) { r.state == .finished }
+            return (first, last, Date().timeIntervalSince(t))
+        }
+        let a1 = await read("steady")
+        has("speaks before it has all arrived (\(a1.start)s of \(FakeEleven.pace * 9)s)", a1.start < FakeEleven.pace * 5 && r.notice == nil)
+        has("and plays all of it without a gap (\(a1.end - a1.start)s of \(sound)s)", a1.end - a1.start > sound - 0.1 && r.waited == 0)
+        let replay = Date(); r.toggle(); _ = await until(20) { r.state == .finished }
+        has("replays whole", Date().timeIntervalSince(replay) > sound - 0.1 && r.waited == 0)
+        let a2 = await read("stalls")
+        has("a stall is waited out (\(r.waited)s)", r.waited > 1 && a2.end - a2.start > sound + 1 && r.notice == nil)
+        has("and the marker waits too (\(a2.end - a2.last)s before the end, \(a1.end - a1.last)s without one)", abs((a2.end - a2.last) - (a1.end - a1.last)) < 0.35)
+        let a3 = await read("breaks")
+        has("breaking off halfway is finished by another voice (\(a3.end - a3.start)s)", r.notice?.contains("instead") == true && a3.last < a3.end && a3.end - a3.start > sound * 0.7); print("     \(r.notice ?? "")")
+        start([long, "The end."], fake("stalls")); _ = await until(10) { r.word > 1 }
+        r.pause(); let held = r.word; await wait(1.5); same("pauses while it arrives", [r.state == .paused, r.word == held], [true, true])
+        r.resume(); r.skip(1); has("skips while it arrives", await until(10) { r.index == 1 && r.word > 0 } != nil); r.stop(); same("stops", r.state, .idle)
+        // The free voice, sentence by sentence
+        let two = "The build is done and all the checks pass. I moved the shared voice code into its own module so both apps use one copy, and nothing else changed for you today."
+        _ = try? await Kokoro.shared.speak("Ready.", voice: Voice.standard.key, speed: 1)
+        let t1 = Date(); _ = try? await Kokoro.shared.speak(two, voice: Voice.standard.key, speed: 1); let whole = Date().timeIntervalSince(t1)
+        let t2 = Date(); start([two, "And a clip after it.", "And one more after that."], .standard); _ = await until(20) { r.started > t2 }
+        let begun = r.started.timeIntervalSince(t2); has("free voice starts early (\(begun)s, whole clip \(whole)s)", begun < whole * 0.7)
+        var seen: [Int] = [0]; _ = await until(30) { if r.index == 0, r.word != seen.last! { seen.append(r.word) }; return r.index == 1 }
+        has("its marker reaches every word (\(seen.count) of \(Match.words(two).count))", seen == seen.sorted() && seen.count >= Match.words(two).count - 3 && r.notice == nil); r.stop()
+        if ProcessInfo.processInfo.environment["OFFLINE"] == nil { URLProtocol.unregisterClass(FakeEleven.self) }
+        r.speed = 1.5
+        }
+        if part == "early" { done() }
         if part == nil || part == "all" || part == "voices" {
         r.speed = 1.5; start(["The free voice, first clip.", "The free voice, second clip."], .standard)
         has("kokoro plays through", await until(60) { r.state == .finished } != nil && r.notice == nil)
         let river = Voice(engine: .eleven, key: Voice.river, name: "River", note: "")
         for line in ["To finish.", "First: restart the server, then open main dot swift."] {
-            if let v = try? await Eleven.speak(line, voice: river.key, turbo: river.turbo, speed: 1, before: "Everything passes.", after: "Then you're done.") {
-                has("river: \(Double(v.0.frameLength) / 24_000)s, a time for each word", v.times?.count == Match.words(line).count)
-            } else { has("river speaks", false) }
+            var pieces: [Snippet] = []
+            try? await Eleven.stream(line, voice: river.key, turbo: river.turbo, speed: 1, before: "Everything passes.", after: "Then you're done.") { pieces.append($0) }
+            has("river: \(pieces.reduce(0) { $0 + Double($1.buffer.frameLength) } / 24_000)s in \(pieces.count) pieces, a time for each word", pieces.last?.words?.count == Match.words(line).count)
         }
         r.speed = 1.5; let asked = Date(); start(["River reads this first line.", "And then this one."], river)
         has("river plays through", await until(30) { r.state == .finished } != nil && r.notice == nil); print("     took \(Date().timeIntervalSince(asked))s")

@@ -7,6 +7,7 @@ import VoiceCore
     setvbuf(stdout, nil, _IONBF, 0)
     var bad = 0
     Floor.channel = "checks.\(getpid())"
+    FakeEleven.standInIfOffline()
     func same<T: Equatable>(_ name: String, _ got: T, _ want: T) {
         if got == want { print("ok   \(name)") } else { bad += 1; print("FAIL \(name)\n  got  \(got)\n  want \(want)") }
     }

@@ -56,9 +56,16 @@ package enum VoiceError: LocalizedError {
 
 package let audioFormat = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)!
 
-package func pcm16(_ data: Data) -> AVAudioPCMBuffer? {
+/// Some of a clip's sound, as soon as there is some.
+package struct Snippet: @unchecked Sendable {
+    package let buffer: AVAudioPCMBuffer
+    package let words: [Double]?   // when each word so far starts, counted from the start of the clip
+    package var credits = 0
+}
+
+package func pcm16(_ data: Data, least: Int = 200) -> AVAudioPCMBuffer? {
     let n = data.count / 2
-    guard n > 200, let b = AVAudioPCMBuffer(pcmFormat: audioFormat, frameCapacity: AVAudioFrameCount(n)) else { return nil }
+    guard n > least, let b = AVAudioPCMBuffer(pcmFormat: audioFormat, frameCapacity: AVAudioFrameCount(n)) else { return nil }
     b.frameLength = AVAudioFrameCount(n)
     let out = b.floatChannelData![0]
     data.withUnsafeBytes { raw in
@@ -104,6 +111,26 @@ package actor Kokoro {
         r.samples.withUnsafeBufferPointer { b.floatChannelData![0].update(from: $0.baseAddress!, count: n) }
         return (b, Timing.sounds(text, normalized: r.normalizedText, ids: r.inputIds, durations: r.predictedDurations, seconds: Double(n) / 24_000))
     }
+
+    /// Says the opening on its own first, so it can be heard while the rest is made.
+    package func stream(_ text: String, voice: String, speed: Double, got: @MainActor (Snippet) -> Void) async throws {
+        var length = 0.0, words: [Double]? = []
+        for part in Self.parts(text) {
+            try Task.checkCancellation()
+            let r = try await speak(part, voice: voice, speed: speed)
+            if let t = r.times, let so = words { words = so + t.map { $0 + length } } else { words = nil }
+            length += Double(r.buffer.frameLength) / 24_000
+            try Task.checkCancellation()
+            await got(Snippet(buffer: r.buffer, words: words))
+        }
+    }
+    /// The opening is whole sentences, and long enough to still be talking when the rest is ready.
+    package static func parts(_ text: String, least: Int = 30) -> [String] {
+        let all = Script.sentences(text)
+        var n = 0, first = ""
+        while n < all.count, first.count < least { first += (first.isEmpty ? "" : " ") + all[n]; n += 1 }
+        return n < all.count ? [first, all[n...].joined(separator: " ")] : [text]
+    }
 }
 
 // MARK: - Voices over the internet
@@ -115,8 +142,29 @@ private func send(_ r: URLRequest, _ name: String) async throws -> (Data, HTTPUR
         (data, resp) = try await URLSession.shared.data(for: r)
     }
     let http = resp as! HTTPURLResponse
+    try check(http, name, data)
+    return (data, http)
+}
+
+/// The same, but handing over the answer while it's still arriving.
+private func open(_ r: URLRequest, _ name: String) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
+    var (bytes, resp) = try await URLSession.shared.bytes(for: r)
+    if [429, 500, 503].contains((resp as? HTTPURLResponse)?.statusCode ?? 0) {
+        try await Task.sleep(for: .seconds(1))
+        (bytes, resp) = try await URLSession.shared.bytes(for: r)
+    }
+    let http = resp as! HTTPURLResponse
+    if http.statusCode != 200 {
+        var said = Data()
+        for try await b in bytes.prefix(4000) { said.append(b) }
+        try check(http, name, said)
+    }
+    return (bytes, http)
+}
+
+private func check(_ http: HTTPURLResponse, _ name: String, _ data: Data) throws {
     switch http.statusCode {
-    case 200: return (data, http)
+    case 200: return
     case 400 where name == "Grok": throw VoiceError.rejectedKey(name)   // xAI answers 400 to a malformed key
     case 401: throw String(decoding: data, as: UTF8.self).contains("quota") ? VoiceError.noCredit(name) : VoiceError.rejectedKey(name)
     case 402, 403: throw VoiceError.noCredit(name)
@@ -161,19 +209,34 @@ package enum Eleven {
         }.sorted { ($0.1.key == Voice.bill ? 0 : $0.1.key == Voice.river ? 1 : $0.0 ? 2 : 3, $0.1.name) < ($1.1.key == Voice.bill ? 0 : $1.1.key == Voice.river ? 1 : $1.0 ? 2 : 3, $1.1.name) }.map(\.1)
     }
 
+    /// Hands over the sound as it's made: the first of it comes in about 0.2 seconds, the whole of it in about 1.5.
     /// `before` and `after` are the neighbouring lines. They aren't spoken or charged for; they tell the voice
     /// that a short heading or bullet belongs to something bigger, so it keeps the right tone.
-    package static func speak(_ text: String, voice: String, turbo: Bool, speed: Double, before: String?, after: String?) async throws -> (AVAudioPCMBuffer, times: [Double]?, credits: Int) {
+    package static func stream(_ text: String, voice: String, turbo: Bool, speed: Double, before: String?, after: String?, got: @MainActor (Snippet) -> Void) async throws {
         guard let key else { throw VoiceError.rejectedKey("ElevenLabs") }
         var body: [String: Any] = ["text": text, "model_id": turbo ? "eleven_v4_turbo" : "eleven_flash_v2_5", "voice_settings": ["speed": speed, "stability": 0.5, "similarity_boost": 0.75]]
         body["previous_text"] = before.map { String($0.suffix(300)) }
         body["next_text"] = after.map { String($0.prefix(300)) }
-        let (d, r) = try await send(try request("https://api.elevenlabs.io/v1/text-to-speech/\(voice)/with-timestamps?output_format=pcm_24000", ["xi-api-key": key], body), "ElevenLabs")
-        guard let j = try JSONSerialization.jsonObject(with: d) as? [String: Any], let s = j["audio_base64"] as? String,
-              let raw = Data(base64Encoded: s), let b = pcm16(raw) else { throw VoiceError.noAudio("ElevenLabs") }
-        let a = j["alignment"] as? [String: Any]
-        let times = Timing.letters(text, a?["characters"] as? [String] ?? [], a?["character_start_times_seconds"] as? [Double] ?? [])
-        return (b, times, Int(r.value(forHTTPHeaderField: "character-cost") ?? "") ?? 0)
+        let (bytes, r) = try await open(try request("https://api.elevenlabs.io/v1/text-to-speech/\(voice)/stream/with-timestamps?output_format=pcm_24000", ["xi-api-key": key], body), "ElevenLabs")
+        var credits = Int(r.value(forHTTPHeaderField: "character-cost") ?? "") ?? 0
+        var line = Data(), sound = Data(), frames = 0, characters: [String] = [], starts: [Double] = []
+        func take() async throws {
+            defer { line.removeAll(keepingCapacity: true) }
+            guard line.contains(UInt8(ascii: "{")) else { return }
+            guard let j = try JSONSerialization.jsonObject(with: line) as? [String: Any] else { return }
+            if let a = j["alignment"] as? [String: Any], let c = a["characters"] as? [String], let t = a["character_start_times_seconds"] as? [Double] { characters += c; starts += t }
+            if let s = j["audio_base64"] as? String, let raw = Data(base64Encoded: s) { sound += raw }
+            // A sample is two bytes, and a chunk can end between them.
+            let whole = sound.count & ~1
+            guard let b = pcm16(Data(sound.prefix(whole)), least: 0) else { return }
+            sound = Data(sound.dropFirst(whole)); frames += Int(b.frameLength)
+            try Task.checkCancellation()
+            await got(Snippet(buffer: b, words: Timing.letters(text, characters, starts, partly: true), credits: credits))
+            credits = 0
+        }
+        for try await b in bytes { if b == UInt8(ascii: "\n") { try await take() } else { line.append(b) } }   // one piece per line
+        try await take()
+        guard frames > 200 else { throw VoiceError.noAudio("ElevenLabs") }
     }
 }
 

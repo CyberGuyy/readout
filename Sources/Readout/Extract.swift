@@ -20,6 +20,7 @@ final class Node {
     var frame = CGRect.zero
     var children: [Node] = []
     var element: AXUIElement?
+    var unread = false   // a long list that was skipped, see AX.tree
     init(role: String, subrole: String = "", value: String = "", title: String = "", desc: String = "",
          frame: CGRect = CGRect(x: 0, y: 0, width: 600, height: 20), children: [Node] = []) {
         self.role = role; self.subrole = subrole; self.value = value; self.title = title; self.desc = desc
@@ -54,9 +55,20 @@ enum AX {
     private static let names = ["AXRole", "AXSubrole", "AXValue", "AXTitle", "AXDescription",
                                 "AXPosition", "AXSize", "AXChildren"] as CFArray
 
-    static func tree(_ root: AXUIElement, deadline: Date) -> Node {
+    private static let lists: Set<String> = ["AXTable", "AXOutline", "AXList"]
+
+    /// Lists outside web pages are skipped: reading the list of notes beside a note took a second, and it's rarely
+    /// what's wanted. `finish` reads them after all.
+    static func tree(_ root: AXUIElement, deadline: Date) -> Node { build(root, 0, web: false, skipping: true, deadline) }
+    static func finish(_ n: Node, deadline: Date) {
+        if n.unread, let e = n.element { n.children = build(e, 0, web: false, skipping: false, deadline).children; n.unread = false }
+        else { n.children.forEach { finish($0, deadline: deadline) } }
+    }
+    static func skipped(_ n: Node) -> Bool { n.unread || n.children.contains(where: skipped) }
+
+    private static func build(_ root: AXUIElement, _ depth: Int, web: Bool, skipping: Bool, _ deadline: Date) -> Node {
         var budget = 12_000
-        func build(_ e: AXUIElement, _ depth: Int) -> Node {
+        func build(_ e: AXUIElement, _ depth: Int, _ web: Bool) -> Node {
             budget -= 1
             let n = Node(role: ""); n.element = e; n.frame = .zero
             var raw: CFArray?
@@ -72,12 +84,13 @@ enum AX {
             if CFGetTypeID(v[6]) == AXValueGetTypeID() { AXValueGetValue(v[6] as! AXValue, .cgSize, &s) }
             n.frame = CGRect(origin: p, size: s)
             if Pick.neverDescend.contains(n.role) || Pick.chrome.contains(n.subrole) || depth > 120 { return n }
+            if skipping, !web, lists.contains(n.role) { n.unread = true; return n }
             for c in v[7] as? [AXUIElement] ?? [] where budget > 0 && Date() < deadline {
-                n.children.append(build(c, depth + 1))
+                n.children.append(build(c, depth + 1, web || n.role == "AXWebArea"))
             }
             return n
         }
-        return build(root, 0)
+        return build(root, depth, web)
     }
 
     static func selection(app: AXUIElement, tree: Node) -> String? {
@@ -398,6 +411,12 @@ func capture(app: NSRunningApplication) async throws -> Capture {
             return AX.tree(w, deadline: Date().addingTimeInterval(2.5))
         }
         func attempt(_ t: Node) -> Capture? {
+            if AX.skipped(t) {
+                // Selected text or one big text view settles it without the lists.
+                if let s = AX.selection(app: ax, tree: t) { return Capture(blocks: Pick.plain(s), source: "selection") }
+                if Pick.first(t, where: { $0.role == "AXWebArea" }) == nil, let b = Pick.largeTextArea(t) { return Capture(blocks: b, source: "text area") }
+                AX.finish(t, deadline: Date().addingTimeInterval(2.5))
+            }
             if let s = AX.selection(app: ax, tree: t) { return Capture(blocks: Pick.plain(s), source: "selection") }
             if let b = Pick.conversation(t) { return Capture(blocks: b, source: "message", composer: Pick.first(t) { $0.role == "AXTextArea" && $0.frame.minY > t.frame.midY }?.element) }
             if let b = Pick.largeTextArea(t) { return Capture(blocks: b, source: "text area") }

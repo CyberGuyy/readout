@@ -59,11 +59,13 @@ package enum Timing {
     }
 
     /// ElevenLabs reports a start time for every character it was sent.
-    package static func letters(_ text: String, _ characters: [String], _ starts: [Double]) -> [Double]? {
-        guard characters.count == starts.count, characters.joined() == text else { return nil }
+    /// `partly`: more letters are on the way, so give the words that have begun so far.
+    package static func letters(_ text: String, _ characters: [String], _ starts: [Double], partly: Bool = false) -> [Double]? {
+        let so = characters.joined()
+        guard characters.count == starts.count, partly ? text.unicodeScalars.starts(with: so.unicodeScalars) : so == text else { return nil }
         var at: [Double] = []
         for (c, s) in zip(characters, starts) { at += Array(repeating: s, count: c.unicodeScalars.count) }
-        return Match.words(text).map { at[text.unicodeScalars.distance(from: text.startIndex, to: $0.range.lowerBound)] }
+        return Match.words(text).map { text.unicodeScalars.distance(from: text.startIndex, to: $0.range.lowerBound) }.filter { $0 < at.count }.map { at[$0] }
     }
 
     /// Kokoro reports how long each sound lasts. Sounds are grouped into words by the gaps between them.

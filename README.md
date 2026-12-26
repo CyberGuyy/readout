@@ -16,6 +16,7 @@ Only one of them talks at a time: when one starts, the other pauses and then car
 ./build.sh                # build and install both in ~/Applications
 ./build.sh readout        # or just one: readout, radio
 ./build.sh test           # silent checks, about a minute
+OFFLINE=1 ./build.sh test # the same without spending ElevenLabs credits
 ```
 
 Needs Xcode and macOS 26. The first build fetches the free on-device voice library into `vendor/`.
