@@ -46,7 +46,6 @@ enum Recordings {
         floor = Floor("Readout", reader)
         // Published values arrive just before they change, so look a moment later.
         reader.$state.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] _ in self?.refresh() }.store(in: &watch)
-        reader.$notice.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] _ in self?.panel.fit() }.store(in: &watch)
         reader.recordTo = { Recordings.on ? Recordings.folder : nil }
         reader.heard = { [weak self] in self?.follow() }
         aim.pick = { [weak self] in self?.read(from: $0, in: $1) }

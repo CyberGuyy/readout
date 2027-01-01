@@ -69,13 +69,14 @@ struct PlayerView: View {
     @ObservedObject var reader: Reader
     @ObservedObject var source: Source
     let settings: () -> Void
-    var hover: (Bool) -> Void = { _ in }, resized: () -> Void = {}
+    var hover: (Bool) -> Void = { _ in }
     @State private var leaving: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.accessibilityVoiceOverEnabled) private var spoken
     @Namespace private var glass
     static let size: CGFloat = 44, gap: CGFloat = 8
     static let edge: CGFloat = 16      // clear space round the glass, for its shadow and its give when it's pressed
+    static let room = CGSize(width: 640, height: 240)   // enough for the controls or a message on either side of the dot
 
     private enum Beside: Equatable { case nothing, controls, message(String) }
     private var beside: Beside {
@@ -86,21 +87,21 @@ struct PlayerView: View {
     var body: some View {
         // Closer than the gap, two pieces of glass run together: that's how the controls come out of the dot.
         GlassEffectContainer(spacing: Self.gap - 1) {
-            HStack(alignment: .top, spacing: Self.gap) {
-                if source.right { dot; extra } else { extra; dot }
+            // The dot is always in the same place, whatever comes out beside it.
+            HStack(alignment: .top, spacing: 0) {
+                side(.trailing, !source.right)
+                dot.contentShape(Circle()).onHover(perform: hovered)
+                side(.leading, source.right)
             }
         }
         .foregroundStyle(.white)
-        .contentShape(Rectangle()).onHover(perform: hovered)
         .contextMenu {
             if let app = source.app { Button("Go to \(app.localizedName ?? "the app")") { app.activate() } }
             Button("Settings…", action: settings)
             Button("Stop") { reader.stop() }
         }
         .animation(still ? nil : .smooth(duration: 0.3), value: beside)
-        .onChange(of: beside) { resized() }
-        .padding(Self.edge)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: source.right ? .topLeading : .topTrailing)
+        .padding(.vertical, Self.edge).frame(width: Self.room.width, height: Self.room.height, alignment: .top)
         .environment(\.colorScheme, .dark)
     }
 
@@ -117,8 +118,16 @@ struct PlayerView: View {
         }
     }
 
+    /// Half of the window. It's there when it's empty too, or the dot would move over.
+    private func side(_ edge: HorizontalAlignment, _ used: Bool) -> some View {
+        ZStack(alignment: Alignment(horizontal: edge, vertical: .top)) { Color.clear.frame(height: 1); if used { extra } }.frame(maxWidth: .infinity)
+    }
+    /// The space up to the dot counts as part of it, so the pointer can cross.
     @ViewBuilder private var extra: some View {
-        switch beside {
+        if beside != .nothing { beside(beside).padding(source.right ? .leading : .trailing, Self.gap).contentShape(Rectangle()).onHover(perform: hovered) }
+    }
+    @ViewBuilder private func beside(_ what: Beside) -> some View {
+        switch what {
         case .nothing: EmptyView()
         case .message(let m):
             Text(m).font(.system(size: 14, weight: .medium)).lineSpacing(2).frame(width: 236, alignment: .leading).fixedSize(horizontal: false, vertical: true)
@@ -148,11 +157,12 @@ struct PlayerView: View {
 }
 
 /// Floats over everything without taking keyboard focus from the app being read. The dot itself never moves unless it's
-/// dragged: the window grows and shrinks away from it.
+/// dragged, and nor does the window: a window that grows to make room redraws the dot somewhere else first. What's clear
+/// in it lets clicks through, as long as nothing ever sets `ignoresMouseEvents`, even to false.
 final class PlayerPanel: NSPanel {
     private var host: NSHostingView<PlayerView>!
     private let source: Source
-    private var leaving = 0, shrink: DispatchWorkItem?
+    private var leaving = 0
     private var still: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     private(set) var home = NSPoint.zero                       // the middle of the dot, on the screen
     private var grip: (pointer: NSPoint, home: NSPoint)?, dragging = false
@@ -160,8 +170,8 @@ final class PlayerPanel: NSPanel {
 
     init(reader: Reader, source: Source, settings: @escaping () -> Void, hover: @escaping (Bool) -> Void) {
         self.source = source
-        super.init(contentRect: NSRect(x: 0, y: 0, width: PlayerView.size, height: PlayerView.size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        host = NSHostingView(rootView: PlayerView(reader: reader, source: source, settings: settings, hover: hover, resized: { [weak self] in DispatchQueue.main.async { self?.fit() } }))
+        super.init(contentRect: NSRect(origin: .zero, size: PlayerView.room), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        host = NSHostingView(rootView: PlayerView(reader: reader, source: source, settings: settings, hover: hover))
         contentView = host
         isOpaque = false; backgroundColor = .clear; hasShadow = false   // the glass has its own
         level = .statusBar; hidesOnDeactivate = false
@@ -186,19 +196,18 @@ final class PlayerPanel: NSPanel {
                 }
             }
             home = NSPoint(x: grip.home.x + by.x, y: grip.home.y + by.y)
-            setFrameOrigin(spot(frame.size).origin)
+            place()
         case .leftMouseUp where dragging:
             dragging = false; grip = nil
             UserDefaults.standard.set([home.x, home.y], forKey: "dot")
-            turn(); fit()
+            turn()
         default: if e.type == .leftMouseUp { grip = nil }; super.sendEvent(e)
         }
     }
 
-    /// Fades in; `fit` alone just keeps it the right size for what it's showing.
     func come() {
         leaving += 1
-        guard !isVisible else { fit(); alphaValue = 1; return }
+        guard !isVisible else { alphaValue = 1; return }
         // Back where it was last dragged to, if that's still on screen. Otherwise the top right, clear of a window's own buttons.
         if let s = NSScreen.main?.visibleFrame { home = NSPoint(x: s.maxX - 36, y: s.maxY - 84) }
         if let p = UserDefaults.standard.array(forKey: "dot") as? [Double], p.count == 2, NSScreen.screens.contains(where: { $0.visibleFrame.contains(NSPoint(x: p[0], y: p[1])) }) { home = NSPoint(x: p[0], y: p[1]) }
@@ -208,7 +217,7 @@ final class PlayerPanel: NSPanel {
     func show(at p: NSPoint? = nil) {
         if let p { home = p }
         turn(); source.over = false
-        setFrame(spot(host.fittingSize), display: true)
+        place()
         alphaValue = 0; orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { c in c.duration = still ? 0 : 0.2; animator().alphaValue = 1 }
     }
@@ -221,24 +230,8 @@ final class PlayerPanel: NSPanel {
         }
     }
 
-    func fit() {
-        guard isVisible else { return }
-        // Room to grow comes first; when it closes, the window waits for the drawing to get there.
-        shrink?.cancel()
-        let size = host.fittingSize
-        setFrame(spot(NSSize(width: max(size.width, frame.width), height: max(size.height, frame.height))), display: true)
-        let w = DispatchWorkItem { [weak self] in
-            guard let self, !self.dragging else { return }
-            self.setFrame(self.spot(self.host.fittingSize), display: true)
-        }
-        shrink = w; DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: w)
-    }
-
-    /// Where the window goes for the dot to be at home.
-    private func spot(_ size: NSSize) -> NSRect {
-        let r = PlayerView.size / 2 + PlayerView.edge
-        return NSRect(x: source.right ? home.x - r : home.x + r - size.width, y: home.y + r - size.height, width: size.width, height: size.height)
-    }
+    /// Puts the window where the dot is at home.
+    private func place() { setFrameOrigin(NSPoint(x: home.x - frame.width / 2, y: home.y + PlayerView.edge + PlayerView.size / 2 - frame.height)) }
     private func turn() {
         let screen = NSScreen.screens.first { $0.frame.contains(home) }
         let right = screen.map { home.x - 300 < $0.frame.minX } ?? false

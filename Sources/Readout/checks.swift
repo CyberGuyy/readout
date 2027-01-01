@@ -292,13 +292,12 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
         // The dot keeps still and keeps its size. Only the pointer opens it, and only dragging moves it. All out of sight.
         let at = Source(), dot = PlayerPanel(reader: r, source: at, settings: {}, hover: { _ in })
         start(["The dot stays small while this is being read, and opens up under the pointer."], .mac); dot.show(at: NSPoint(x: -5000, y: -5000)); _ = await until(10) { r.word > 1 }; await wait(0.5)
-        let small = dot.frame; let across = PlayerView.size + 2 * PlayerView.edge; same("the dot is a dot", small.size, NSSize(width: across, height: across))
-        r.pause(); await wait(0.5); same("the same size when paused", dot.frame, small)
-        at.over = true; await wait(0.5); let big = dot.frame; at.over = false; await wait(0.7)
-        has("opens to the left under the pointer (\(big.width) wide)", big.width > 150 && big.maxX == small.maxX && big.maxY == small.maxY && big.height == small.height); same("and closes again", dot.frame, small)
-        at.right = true; at.over = true; await wait(0.5); let flipped = dot.frame; at.over = false; await wait(0.7); has("or to the right, with the dot where it was", flipped.minX == small.minX && flipped.width == big.width); at.right = false; dot.fit(); await wait(0.4)
+        // A window that changed size would throw the dot sideways for a third of a second each time it opened.
+        let small = dot.frame; @MainActor func steady(_ what: String) { same(what, dot.frame, small) }
+        r.pause(); await wait(0.5); steady("pausing leaves the window alone")
+        at.over = true; await wait(0.5); steady("so does opening it"); at.right = true; await wait(0.3); steady("on either side"); at.over = false; await wait(0.5); steady("and closing it"); at.right = false
         var hand = NSPoint(x: -5000, y: -5000); dot.pointer = { hand }
-        func mouse(_ t: NSEvent.EventType) { if let e = NSEvent.mouseEvent(with: t, location: NSPoint(x: across / 2, y: across / 2), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: dot.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { dot.sendEvent(e) } }
+        func mouse(_ t: NSEvent.EventType) { if let e = NSEvent.mouseEvent(with: t, location: NSPoint(x: small.width / 2, y: small.height - PlayerView.edge - PlayerView.size / 2), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: dot.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { dot.sendEvent(e) } }
         mouse(.leftMouseDown); await wait(0.1); mouse(.leftMouseUp); await wait(0.2); same("a click carries on", r.state, .playing)
         let was = UserDefaults.standard.array(forKey: "dot")
         mouse(.leftMouseDown); hand.x += 60; mouse(.leftMouseDragged); hand.x += 40; mouse(.leftMouseDragged); mouse(.leftMouseUp); await wait(0.5)
