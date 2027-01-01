@@ -1,5 +1,5 @@
-// Works out what on screen is worth reading: selected text first, then the latest agent message
-// (plus any question it is asking), then the main text of the window, then OCR as a last resort.
+// Works out what on screen is worth reading: selected text first, then the agent's latest finished reply
+// (plus any question it is asking). Only a window that isn't a chat gets its main text read, or OCR as a last resort.
 import AppKit
 import ApplicationServices
 import ScreenCaptureKit
@@ -29,13 +29,14 @@ final class Node {
 }
 
 enum ReadError: LocalizedError {
-    case needsAccessibility, needsScreenRecording, noWindow, nothingFound
+    case needsAccessibility, needsScreenRecording, noWindow, nothingFound, noReply
     var errorDescription: String? {
         switch self {
         case .needsAccessibility: "Turn on Accessibility for Readout, so it can see the text on screen."
         case .needsScreenRecording: "This app hides its text. Turn on Screen Recording for Readout to read it."
         case .noWindow: "There's no window in front to read."
         case .nothingFound: "I couldn't find anything to read here. Select some text and try again."
+        case .noReply: "There's no finished reply here yet."
         }
     }
 }
@@ -93,9 +94,11 @@ enum AX {
         return build(root, depth, web)
     }
 
-    static func selection(app: AXUIElement, tree: Node) -> String? {
-        if let f = element(app, "AXFocusedUIElement"), let s = attr(f, "AXSelectedText") as? String,
-           s.trimmed.count > 1 { return s }
+    /// In a chat, text selected in the message box is something being written, not something to hear.
+    static func selection(app: AXUIElement, tree: Node, chat: Bool = false) -> String? {
+        if let f = element(app, "AXFocusedUIElement"), let s = attr(f, "AXSelectedText") as? String, s.trimmed.count > 1 {
+            return chat && ["AXTextArea", "AXTextField", "AXComboBox"].contains(attr(f, "AXRole") as? String) ? nil : s
+        }
         guard let web = Pick.first(tree, where: { $0.role == "AXWebArea" })?.element,
               let range = attr(web, "AXSelectedTextMarkerRange") else { return nil }
         var out: AnyObject?
@@ -125,6 +128,10 @@ enum Pick {
     static let controls: Set<String> = ["AXButton", "AXPopUpButton", "AXMenuButton", "AXCheckBox", "AXRadioButton",
                                         "AXSlider", "AXImage", "AXTabGroup", "AXDisclosureTriangle"]
     static let agents: Set<String> = ["t3 code", "claude", "claude code", "chatgpt", "codex", "grok", "grok bot", "gemini", "assistant", "cursor"]
+
+    /// Buttons T3 Code puts under a finished reply, and not under the notes an agent writes while it works.
+    static let replyActions: Set<String> = ["Reply to this response", "Fork from this response", "Copy message"]
+    static func isToolCalls(_ n: Node) -> Bool { n.subrole == "AXLandmarkRegion" && ["Activity", "Tool calls"].contains(n.desc) }
 
     static func first(_ n: Node, where ok: (Node) -> Bool) -> Node? {
         if ok(n) { return n }
@@ -159,7 +166,7 @@ enum Pick {
         }
         func walk(_ n: Node, _ inItem: Bool) {
             if chrome.contains(n.subrole) || controls.contains(n.role) || neverDescend.contains(n.role) { return }
-            if n.subrole == "AXLandmarkRegion", n.desc == "Activity" { return }   // tool calls, not prose
+            if isToolCalls(n) { return }
             if n.role == "AXHeading" {
                 if n.frame.width > 4 { add(.heading, rawText(n), n.frame, [n]) }
                 return
@@ -223,48 +230,56 @@ enum Pick {
     // MARK: Agent conversations
 
     /// Chat apps label each message with a screen-reader-only heading ("You", "T3 Code", "ChatGPT said:").
+    /// Nil when this isn't a chat; empty when it is one with no finished reply to read.
     static func conversation(_ root: Node) -> [Block]? {
-        struct Marker { let node: Node; let path: [Node]; let mine: Bool; let name: String }
+        struct Marker { let node: Node; let path: [Node]; let name: String; var finished = false }
         var markers: [Marker] = [], labelled = false
         func find(_ n: Node, _ path: [Node]) {
             if n.desc == "Conversation" { labelled = true }
             if n.role == "AXHeading" {
-                let name = rawText(n).trimmed.lowercased().replacingOccurrences(of: #"\s*(said|responded)?:?$"#, with: "", options: .regularExpression)
-                let said = rawText(n).range(of: #"(?i)\b(said|responded)\b"#, options: .regularExpression) != nil
-                if !name.isEmpty, n.frame.width <= 4 || said {
-                    markers.append(Marker(node: n, path: path, mine: name == "you", name: name))
+                // Some apps put the start of the message in the label too: "Claude responded: Here's the…"
+                let text = rawText(n).trimmed.lowercased(), said = text.range(of: #"\s+(said|responded)\b"#, options: .regularExpression)
+                let name = said.map { String(text[..<$0.lowerBound]) } ?? text.replacingOccurrences(of: #":$"#, with: "", options: .regularExpression)
+                if !name.isEmpty, n.frame.width <= 4 || (said != nil && (name == "you" || agents.contains(name))) {
+                    markers.append(Marker(node: n, path: path, name: name))
                 }
                 return
             }
+            if n.role == "AXButton", replyActions.contains(n.desc), !markers.isEmpty { markers[markers.count - 1].finished = true }
             for c in n.children { find(c, path + [n]) }
         }
         find(root, [])
-        let known = markers.contains { $0.mine || agents.contains($0.name) }
-        guard labelled || known, markers.contains(where: { !$0.mine }) else { return nil }
+        let known = markers.contains { agents.contains($0.name) }
+        guard labelled || known || markers.contains(where: { $0.name == "you" }) else { return nil }
 
         let marked = Set(markers.map { ObjectIdentifier($0.node) })
         func count(_ n: Node) -> Int { (marked.contains(ObjectIdentifier(n)) ? 1 : 0) + n.children.reduce(0) { $0 + count($1) } }
 
-        var best: (blocks: [Block], shown: CGFloat)?
-        var last: [Block]?
-        for m in markers where !m.mine {
+        var replies: [(blocks: [Block], shown: CGFloat, at: Int)] = []
+        for (i, m) in markers.enumerated() where known ? agents.contains(m.name) : m.name != "you" {
+            let t3 = m.name == "t3 code"
+            if t3, !m.finished { continue }
             var body: [(block: Block, frame: CGRect)] = []
-            for holder in m.path.reversed() {
-                if count(holder) > 1 { break }
+            // T3 Code keeps the label inside the message. Further out are the tool calls around it.
+            for holder in m.path.reversed().prefix(t3 ? 1 : .max) {
+                if count(holder) > 1 || holder.desc == "Conversation" { break }
                 body = blocks(holder)
                 if !body.isEmpty { break }
             }
             if body.isEmpty { continue }
-            let found = body.map(\.block)
-            // Off-screen parts are reported with no height, so this measures only what can be seen.
-            let shown = body.reduce(CGFloat(0)) { $0 + ($1.frame.width > 4 ? $1.frame.height : 0) }
-            if shown > 1 { last = found }
-            if shown > (best?.shown ?? 0) { best = (found, shown) }
+            // Off-screen parts are reported one point high or less, so this measures only what can be seen.
+            let shown = body.reduce(CGFloat(0)) { $0 + ($1.frame.width > 4 && $1.frame.height > 4 ? $1.frame.height : 0) }
+            replies.append((body.map(\.block), shown, i))
         }
-        guard let best, let last else { return nil }
-        // Normally the newest visible message; if an older one fills the window, that's the one being looked at.
-        let message = best.shown > root.frame.height * 0.45 ? best.blocks : last
-        return message + question(root)
+        let ask = question(root)
+        guard let newest = replies.last else { return ask }
+        guard let last = replies.last(where: { $0.shown > 0 }) else {
+            // Nothing finished in view. The newest reply will do, unless something has been asked since.
+            return newest.at == markers.count - 1 ? newest.blocks + ask : ask
+        }
+        // Scrolled back through the chat, the message filling the window is the one being looked at.
+        let biggest = replies.max { $0.shown < $1.shown }!
+        return (last.at != newest.at && biggest.shown > root.frame.height * 0.45 ? biggest : last).blocks + ask
     }
 
     /// An agent's multiple-choice question: a line of text followed by at least two wide, clickable options.
@@ -279,7 +294,7 @@ enum Pick {
         }
         func options(_ n: Node) -> [Node] { isOption(n) ? [n] : n.children.flatMap(options) }
         func search(_ n: Node) {
-            guard result.isEmpty, !chrome.contains(n.subrole), !(n.subrole == "AXLandmarkRegion" && n.desc == "Activity") else { return }
+            guard result.isEmpty, !chrome.contains(n.subrole), !isToolCalls(n) else { return }
             for c in n.children { search(c) }
             guard result.isEmpty else { return }
             let opts = options(n)
@@ -410,20 +425,22 @@ func capture(app: NSRunningApplication) async throws -> Capture {
                   AX.attr(w, "AXRole") as? String != "AXApplication" else { return nil }   // what a locked screen gives instead of a window
             return AX.tree(w, deadline: Date().addingTimeInterval(2.5))
         }
-        func attempt(_ t: Node) -> Capture? {
+        func attempt(_ t: Node) throws -> Capture? {
             if AX.skipped(t) {
                 // Selected text or one big text view settles it without the lists.
                 if let s = AX.selection(app: ax, tree: t) { return Capture(blocks: Pick.plain(s), source: "selection") }
                 if Pick.first(t, where: { $0.role == "AXWebArea" }) == nil, let b = Pick.largeTextArea(t) { return Capture(blocks: b, source: "text area") }
                 AX.finish(t, deadline: Date().addingTimeInterval(2.5))
             }
-            if let s = AX.selection(app: ax, tree: t) { return Capture(blocks: Pick.plain(s), source: "selection") }
-            if let b = Pick.conversation(t) { return Capture(blocks: b, source: "message", composer: Pick.first(t) { $0.role == "AXTextArea" && $0.frame.minY > t.frame.midY }?.element) }
+            let chat = Pick.conversation(t)
+            if let s = AX.selection(app: ax, tree: t, chat: chat != nil) { return Capture(blocks: Pick.plain(s), source: "selection") }
+            // Anything else in a chat is tool calls or the message box, so there's no falling back to those.
+            if let b = chat { if b.isEmpty { throw ReadError.noReply }; return Capture(blocks: b, source: "message", composer: Pick.first(t) { $0.role == "AXTextArea" && $0.frame.minY > t.frame.midY }?.element) }
             if let b = Pick.largeTextArea(t) { return Capture(blocks: b, source: "text area") }
             if let b = Pick.mainText(t), b.reduce(0, { $0 + $1.text.count }) > 40 { return Capture(blocks: b, source: "window") }
             return nil
         }
-        if let t = snapshot(), let c = attempt(t) { return c }
+        if let t = snapshot(), let c = try attempt(t) { return c }
         // Electron apps and Chrome only build their text tree once asked.
         AXUIElementSetAttributeValue(ax, "AXManualAccessibility" as CFString, kCFBooleanTrue)
         if app.bundleIdentifier?.hasPrefix("com.google.Chrome") == true {
@@ -433,7 +450,7 @@ func capture(app: NSRunningApplication) async throws -> Capture {
         for _ in 0..<5 {
             try await Task.sleep(for: .milliseconds(350))
             tree = snapshot()
-            if let t = tree, let c = attempt(t) { return c }
+            if let t = tree, let c = try attempt(t) { return c }
             if let t = tree, Pick.first(t, where: { $0.role == "AXWebArea" }) == nil { break }
         }
         guard tree != nil else { throw ReadError.noWindow }

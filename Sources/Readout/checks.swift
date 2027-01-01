@@ -46,7 +46,7 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
     has("first clip is short", parts[0].count <= 160); has("clips stay short", parts.allSatisfy { $0.count <= 400 })
     same("nothing lost", parts.joined(separator: " "), long)
 
-    same("timestamps skipped", clips([Block(kind: .text, text: "Done."), Block(kind: .text, text: "21:32")]), ["Done."])
+    same("timestamps skipped", clips([Block(kind: .text, text: "Done."), Block(kind: .text, text: "21:32"), Block(kind: .text, text: "22/12 21:48")]), ["Done."])
 
     let endless = Array(repeating: "words with no full stop at all, only commas", count: 40).joined(separator: " ")
     let bits = clips([Block(kind: .text, text: endless)])
@@ -64,20 +64,36 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
     // What gets picked
     let sidebar = g([t("A very long sidebar entry that nobody wants to hear out loud at all")], "AXLandmarkNavigation")
     let activity = g([Node(role: "AXButton", children: [t("Ran 3 commands")])], "AXLandmarkRegion", "Activity")
+    let actions = Node(role: "AXButton", desc: "Reply to this response")
     let reply = g([speaker("T3 Code"), g([
         Node(role: "AXHeading", children: [t("Result")]),
         g([t("It "), g([t("works")], "AXStrongStyleGroup"), t(" in "), g([t("main.swift")], "AXCodeStyleGroup"), t(" now.")]),
         Node(role: "AXList", children: [g([Node(role: "AXListMarker", value: "• "), t("First thing")]), g([Node(role: "AXListMarker", value: "• "), t("Second thing")])]),
         Node(role: "AXTable", children: [Node(role: "AXRow", children: [g([t("Item")]), g([t("Size")])]), Node(role: "AXRow", children: [g([t("Cache")]), g([t("9 GB")])])]),
-    ])])
-    let old = g([speaker("T3 Code"), g([t("An older reply.")])])
+    ]), actions])
+    func note(_ s: String, tall: CGFloat = 20) -> Node { let n = t(s); n.frame.size.height = tall; return g([speaker("T3 Code"), g([n])]) }   // written while working
+    func answer(_ s: String, tall: CGFloat = 20) -> Node { let n = note(s, tall: tall); n.children.append(actions); return n }
+    let old = answer("An older reply.")
     let you = g([speaker("You"), g([t("My own question, not to be read back.")])])
     let composer = g([Node(role: "AXTextArea", value: "draft")])
     func window(_ rows: [Node]) -> Node { Node(role: "AXWindow", frame: CGRect(x: 0, y: 0, width: 1400, height: 900), children: [sidebar, g(rows, "AXLandmarkRegion", "Conversation"), composer]) }
 
     let got = Pick.conversation(window([old, you, activity, reply, activity]))?.map { Script.clean($0.text) } ?? []
     same("latest reply only", got, ["Result", "It works in main.swift now.", "First thing", "Second thing", "Cache: 9 GB"])
-    same("scrolled up: newest visible", Pick.conversation(window([old, off(g([speaker("T3 Code"), g([t("Below the fold.")])]))]))?.map(\.text), ["An older reply."])
+    same("scrolled up: newest visible", Pick.conversation(window([old, off(answer("Below the fold."))]))?.map(\.text), ["An older reply."])
+    func picked(_ rows: [Node]) -> [String]? { Pick.conversation(window(rows))?.map(\.text) }
+    let ran = g([Node(role: "AXButton", desc: "Ran 4 commands", children: [t("Ran 4 commands")])]), working = g([t("Working for "), t("2m 18s")])
+    same("notes and tool calls after a reply are skipped", picked([old, you, working, ran, note("Next I'll check the tests."), activity]), ["An older reply."])
+    same("first turn still running: nothing yet", picked([you, working, ran, note("Next I'll check the tests."), ran]), [])
+    same("asked something new, last reply scrolled away", picked([off(old), you, ran, note("On it.")]), [])
+    same("only tool calls in view: the reply below them", picked([you, ran, activity, off(answer("All done."))]), ["All done."])
+    same("a reply with its buttons further down", picked([you, note("All done."), ran, g([actions])]), ["All done."])
+    same("a short new reply beats a tall old one", picked([answer("Tall.", tall: 600), you, answer("New.")]), ["New."])
+    same("scrolled back: the one filling the window", picked([answer("Tall.", tall: 600), you, answer("Next."), you, off(answer("New."))]), ["Tall."])
+    same("an empty reply doesn't pull in tool calls", picked([ran, t("Run interrupted"), g([speaker("T3 Code"), actions])]), [])
+    same("an empty chat isn't read as a page", picked([t("What should we build today, and where should it go?")]), [])
+    same("other apps' labels", Pick.conversation(g([g([speaker("You said: Fix it"), t("Fix it")]), g([speaker("Claude responded: Fixed."), t("Fixed.")])]))?.map(\.text), ["Fixed."])
+    same("and not your own message there", Pick.conversation(g([g([speaker("You said: Fix it"), t("Fix it")])]))?.map(\.text), [])
     same("not a chat", Pick.conversation(g([t("Just a page")]))?.count, nil)
 
     func option(_ a: String, _ b: String) -> Node { Node(role: "AXCheckBox", subrole: "AXToggleButton", frame: CGRect(x: 0, y: 0, width: 600, height: 40), children: [t(a), t(b), t("⌥1")]) }

@@ -13,7 +13,7 @@ struct Narration {
         for b in blocks {
             let line = Script.spoken(b.text, b.kind)
             guard line.rangeOfCharacter(from: .alphanumerics) != nil else { continue }
-            if b.text.range(of: #"^\s*\d{1,2}:\d{2}(\s?[AaPp][Mm])?\s*$"#, options: .regularExpression) != nil { continue }   // message timestamps
+            if b.text.range(of: #"^\s*(\d{1,2}[/.]\d{1,2}([/.]\d{2,4})?,?\s+)?\d{1,2}:\d{2}(\s?[AaPp][Mm])?\s*$"#, options: .regularExpression) != nil { continue }   // message timestamps
             total += line.count
             if total > Self.maxCharacters { passages.append(Passage("That's as far as I read in one go.")); spots.append([]); break }
             var places = Match.spots(line, b.pieces)[...]
