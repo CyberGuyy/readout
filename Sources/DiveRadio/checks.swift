@@ -113,6 +113,15 @@ import VoiceCore
         has("Russian is spoken", await until(20) { radio.reader.word > 0 } != nil); radio.reader.stop()
         radio.handle("/note buy oat milk"); radio.reader.stop(); await wait(0.4); shoot("4-feed")
 
+        // One voice for both apps. In settings of its own, so the real choice isn't touched.
+        let kept = "DiveRadio-voice-\(getpid())", shared = UserDefaults(suiteName: kept)!
+        let readout = Reader(lingers: true, speed: 1.2, sharing: shared), dive = Reader(lingers: false, speed: 1.2, sharing: shared), pace = dive.speed
+        readout.choose(.mac); has("a voice chosen in Readout reaches Dive Radio", await until(3) { dive.voice == .mac } != nil)
+        dive.choose(Voice.kokoro[1]); has("and the other way round", await until(3) { readout.voice == Voice.kokoro[1] } != nil)
+        same("it's still there next time", Reader(lingers: false, speed: 1.2, sharing: shared).voice, Voice.kokoro[1])
+        same("the speed is left alone", dive.speed, pace)
+        shared.removePersistentDomain(forName: kept)
+
         // The microphone: off and back on within a moment
         if Mic.canMute, !Mic.isMuted {
             Mic.mute(); let off = Mic.isMuted; Mic.restore()

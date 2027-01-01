@@ -1,16 +1,30 @@
-# Readout
+# Readout and Dive Radio
 
-Press **Option + R** and Readout reads the message in front of you aloud, marking each word as it goes. Follow along on the page, or switch apps and keep listening.
+Readout and Dive Radio are two Mac menu bar apps that read text aloud. Choose a voice in either app and both will use it, each at its own speed.
+
+## About Readout
+
+Readout is for anyone who finds it easier to follow a long passage when they can hear it as they read. It reads a chat reply, the main text of a window or a passage you select.
+
+In supported apps, Readout marks each word or paragraph as it reads so you can keep your place on the page. You can also switch apps and keep listening.
 
 ![Readout's player: a small round button with a progress ring, and the controls that come out beside it](assets/player.png)
 
+Press **Option + R** to start, and again to pause. Point at the dot to go back, skip or change the speed.
+
 Select a passage to hear just that part. Otherwise Readout looks for the latest visible reply in a chat, or an older one if you’ve scrolled back and it fills the window. Elsewhere it looks for the main text of the window.
 
-Press **Option + R** again to pause. Point at the dot to go back, skip or change the speed.
+## About Dive Radio
 
-**Dive Radio** is a small window where OpenAI’s Skydive can type to speak to you, take notes and write files.
+Dive Radio lets you hear from Skydive while you’re away from the screen. Skydive is an OpenAI agent in the ChatGPT app that can use your keyboard.
 
-Both apps live in the Mac menu bar. Each works on its own without an API key. When one speaks, the other pauses and then carries on.
+Skydive can type into Dive Radio to tell you when it’s finished, ask you a question or let you know something went wrong. It can also save notes and write longer answers to files on your Mac.
+
+<img src="assets/radio.png" width="400" alt="Dive Radio's window: a saved note, two spoken messages with the current word marked, and the box Skydive types into">
+
+Press **Option + S** to go to the box. [Using Dive Radio](#using-dive-radio) has the commands.
+
+Each app works on its own without an API key. When one speaks, the other pauses and then carries on.
 
 ## Build and install
 
@@ -43,7 +57,7 @@ Readout says what the layout shows. “2. Margin” becomes “Number two: Margi
 
 Readout reads up to 20,000 characters at a time. It shortens links and file paths and announces long code blocks without reading them line by line.
 
-## Dive Radio
+## Using Dive Radio
 
 Open `~/Applications/Dive Radio.app`, press **Option + S**, type a sentence and press **Return** to hear it.
 
@@ -54,11 +68,11 @@ Open `~/Applications/Dive Radio.app`, press **Option + S**, type a sentence and 
 | `/done` on a line of its own | Finishes the file and returns to speech. |
 | `/stop` | Stops the voice. |
 
-Skydive is an agent in the ChatGPT app that can use your keyboard. To teach it these commands, click **Copy instructions** in Dive Radio’s **Settings → Skydive**. Paste them into **Skydive settings → Custom instructions → Edit** in ChatGPT.
+To teach Skydive these commands, click **Copy instructions** in Dive Radio’s **Settings → Skydive**. Paste them into **Skydive settings → Custom instructions → Edit** in ChatGPT.
 
 ## Voices and privacy
 
-Right-click either menu bar icon and open **Settings → Voice**. Dive Radio starts with Readout’s voice unless you choose another. If an online voice fails, both apps try Kokoro and then the Mac’s voice.
+Right-click either menu bar icon and open **Settings → Voice**. There’s one voice for both apps: change it in either and the other follows straight away. Each keeps its own speed. If an online voice fails, both apps try Kokoro and then the Mac’s voice.
 
 | Voice | Where the text goes |
 | --- | --- |
@@ -102,7 +116,7 @@ Two SwiftUI and AppKit apps share one Swift package.
 Sources/Readout/    Text selection, screen reading, word marker and player
 Sources/DiveRadio/  Window, notes, files and instructions for Skydive
 Sources/VoiceCore/  Shared voices, pronunciation, timing, playback and controls
-assets/             Player screenshot, app icons and icon drawing code
+assets/             Screenshots, app icons and icon drawing code
 ```
 
 ## Checks

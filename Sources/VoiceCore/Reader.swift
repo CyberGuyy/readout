@@ -79,7 +79,7 @@ extension AVAudioPCMBuffer {
     package var quiet = 60.0                              // seconds of silence before it lets go of the speakers
     package var awake: Bool { engine.isRunning }
 
-    private let lingers: Bool
+    private let lingers: Bool, shared: UserDefaults, me = UUID().uuidString
     private var cache: [Int: Clip] = [:]
     private var run: Task<Void, Never>?
     private var ticker: Timer?
@@ -93,12 +93,12 @@ extension AVAudioPCMBuffer {
     package var ears: AVAudioNode { stretch }   // what's heard, for the checks
 
     /// `lingers`: stay on "finished" at the end, with everything still there to replay, instead of clearing.
-    /// `borrowing`: settings to start from until some are chosen here.
-    package init(lingers: Bool, speed: Double, borrowing other: UserDefaults? = nil) {
-        self.lingers = lingers
-        _speed = AppStorage(wrappedValue: other?.object(forKey: "speed") as? Double ?? speed, "speed")
-        voice = (UserDefaults.standard.data(forKey: "chosenVoice") ?? other?.data(forKey: "chosenVoice"))
-            .flatMap { try? JSONDecoder().decode(Voice.self, from: $0) } ?? .standard
+    /// `sharing`: where the voice is kept. Both apps use Readout's settings, so there's one voice between them.
+    /// The speed is only borrowed from there until one is chosen here.
+    package init(lingers: Bool, speed: Double, sharing: UserDefaults = .standard) {
+        self.lingers = lingers; shared = sharing
+        _speed = AppStorage(wrappedValue: sharing.object(forKey: "speed") as? Double ?? speed, "speed")
+        voice = sharing.data(forKey: "chosenVoice").flatMap { try? JSONDecoder().decode(Voice.self, from: $0) } ?? .standard
         engine.attach(node); engine.attach(stretch)
         engine.connect(node, to: stretch, format: audioFormat)
         engine.connect(stretch, to: engine.mainMixerNode, format: audioFormat)
@@ -109,17 +109,27 @@ extension AVAudioPCMBuffer {
                 if self.state == .playing { self.play(from: self.index) } else if self.state == .paused { self.halt() }
             }
         }
+        // The new voice comes with the message, since the other app's settings can take a moment to show up here.
+        DistributedNotificationCenter.default().addObserver(forName: Self.voiceChanged, object: nil, queue: .main) { [weak self] n in
+            let from = n.object as? String, v = (n.userInfo?["voice"] as? String).flatMap { try? JSONDecoder().decode(Voice.self, from: Data($0.utf8)) }
+            MainActor.assumeIsolated { if let self, let v, from != self.me, v.id != self.voice.id { self.use(v) } }
+        }
     }
+    private static var voiceChanged: Notification.Name { .init(Floor.channel + ".voice") }
 
     // MARK: Voices
 
     package func choose(_ v: Voice) {
-        guard v.id != voice.id else { return }
-        voice = v
-        UserDefaults.standard.set(try? JSONEncoder().encode(v), forKey: "chosenVoice")
-        // The clip being heard finishes; everything after it is in the new voice.
-        for (i, c) in cache where i != index { c.filling?.cancel(); cache[i] = nil }
+        guard v.id != voice.id, let data = try? JSONEncoder().encode(v) else { return }
+        use(v)
+        shared.set(data, forKey: "chosenVoice")
+        DistributedNotificationCenter.default().postNotificationName(Self.voiceChanged, object: me, userInfo: ["voice": String(decoding: data, as: UTF8.self)], deliverImmediately: true)
         warmUp()
+    }
+    /// The clip being heard finishes; everything after it is in the new voice.
+    private func use(_ v: Voice) {
+        voice = v
+        for (i, c) in cache where i != index { c.filling?.cancel(); cache[i] = nil }
     }
     package func sample(_ v: Voice) {
         if trying == v { stop(); return }

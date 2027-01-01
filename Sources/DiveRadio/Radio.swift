@@ -17,8 +17,7 @@ struct Entry: Identifiable, Equatable {
     @Published private(set) var page: URL?      // the file being written, if one is open
     @AppStorage("readNotes") var readNotes = true
     @AppStorage("muteMic") var muteMic = false
-    /// Until a voice is chosen here, it's whichever one Readout uses.
-    let reader = Reader(lingers: false, speed: 1.2, borrowing: UserDefaults(suiteName: "local.readout.app")), box = Box()
+    let reader = Reader(lingers: false, speed: 1.2, sharing: UserDefaults(suiteName: "local.readout.app") ?? .standard), box = Box()
     private var floor: Floor!
     let home: URL
     private var backedUp = false
