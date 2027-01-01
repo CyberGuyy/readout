@@ -105,6 +105,7 @@ package actor Kokoro {
     package func speak(_ text: String, voice: String, speed: Double) async throws -> (buffer: AVAudioPCMBuffer, times: [Double]?) {
         let letters = text.unicodeScalars.filter(\.properties.isAlphabetic)
         guard letters.filter({ $0.value > 0x24F }).count * 3 < max(1, letters.count) else { throw VoiceError.onlyEnglish }
+        let text = Pronounce.latin(text)
         let r = try await ready().synthesizeDetailed(text: text, voice: voice, speed: Float(speed)), n = r.samples.count
         guard n > 200, let b = AVAudioPCMBuffer(pcmFormat: audioFormat, frameCapacity: AVAudioFrameCount(n)) else { throw VoiceError.noAudio("Kokoro") }
         b.frameLength = AVAudioFrameCount(n)

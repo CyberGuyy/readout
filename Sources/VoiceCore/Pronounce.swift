@@ -55,6 +55,16 @@ package enum Pronounce {
         return s.trimmed.isEmpty ? written : s.trimmed
     }
 
+    /// "Ишка" becomes "Ishka", for a voice that only knows English letters and makes noises at any others.
+    package static func latin(_ text: String) -> String {
+        text.components(separatedBy: " ").map { word in
+            guard word.unicodeScalars.contains(where: { $0.properties.isAlphabetic && $0.value > 0x24F }) else { return word }
+            let said = word.applyingTransform(StringTransform("Russian-Latin/BGN"), reverse: false) ?? word
+            let plain = (said.applyingTransform(.toLatin, reverse: false) ?? said).applyingTransform(.stripDiacritics, reverse: false) ?? said
+            return plain.replacingOccurrences(of: #"[ʹʺ·]"#, with: "", options: .regularExpression)
+        }.joined(separator: " ")
+    }
+
     /// "AXIsProcessTrusted" becomes "AX Is Process Trusted"; names like GitHub, macOS and iPhone are left alone.
     private static func splitCodeName(_ word: String) -> String {
         let humps = word.replacingOccurrences(of: #"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])"#, with: " ", options: .regularExpression)

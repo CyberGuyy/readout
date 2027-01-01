@@ -81,6 +81,8 @@ Right-click either menu bar icon and open **Settings → Voice**. There’s one 
 | **ElevenLabs** | ElevenLabs gets each passage plus up to 300 characters from each neighbouring passage for context. |
 | **Grok** | xAI gets each passage without the extra context. |
 
+Readout keeps a recording of everything it reads for 30 days, so if something sounds wrong you can find it again. Each one is a sound file with a text file beside it, which says what each voice was given and when. They stay on your Mac, in `~/Library/Application Support/Readout/Recordings`. Right-click the menu bar icon and choose **Show recordings** to open the folder, or turn them off in **Settings → General**.
+
 Online voices can cost credits, even for previews. Requests include your API key, voice choice and speed. Text goes in passages of up to 600 characters, because a voice only keeps its tone within one. Both apps prepare the next passage or two ahead, so you can be charged for words you never hear.
 
 Dive Radio reads notes aloud by default. It also announces the file name and line count when you finish a file. An online voice receives those words too. Saving a file doesn’t send its contents to the voice provider.

@@ -7,6 +7,7 @@ import SwiftUI
     var parts: [AVAudioPCMBuffer] = [], speed: Double
     var times: [Double]?        // when each word starts; infinity for words that haven't arrived
     var fellBack: String?
+    var log: [String] = []      // which voice was given what, for the recording
     var wanted = false          // someone is waiting for this one, rather than it being fetched ahead
     var done = false, problem: Error?, filling: Task<Void, Never>?
     let first: Int              // the word it starts at, when that isn't the start of the passage
@@ -57,7 +58,7 @@ extension AVAudioPCMBuffer {
     package enum State: Equatable { case idle, looking, playing, paused, finished, message(String) }
 
     @Published package private(set) var state: State = .idle {
-        didSet { if (state == .playing) != (oldValue == .playing) { talking(state == .playing) } }
+        didSet { if (state == .playing) != (oldValue == .playing) { talking(state == .playing) }; recording?.hold(state == .paused) }
     }
     @Published package private(set) var queue: [Passage] = []
     @Published package private(set) var index = 0
@@ -73,6 +74,7 @@ extension AVAudioPCMBuffer {
 
     package var talking: (Bool) -> Void = { _ in }
     package var heard: () -> Void = {}                    // many times a second while there's a word to follow, and once when there isn't
+    package var recordTo: () -> URL? = { nil }             // the folder to keep recordings in, if they're wanted
     package var sounding: Bool { playing != nil }
     package private(set) var started = Date.distantPast   // when the last clip began, for the checks
     package var muted = false { didSet { engine.mainMixerNode.outputVolume = muted ? 0 : 1 } }
@@ -84,6 +86,7 @@ extension AVAudioPCMBuffer {
     private var run: Task<Void, Never>?
     private var ticker: Timer?
     private var playing: Clip?
+    private var recording: Recording?, wrapping = false
     private var queued = 0.0, gap = 0.0   // frames given to the player, and frames it spent waiting for more
     private var opening = 0.0             // seconds of the current clip passed over, to start at a later word
     package var waited: Double { gap / 24_000 }           // seconds of the current clip spent waiting for more of it, for the checks
@@ -161,6 +164,7 @@ extension AVAudioPCMBuffer {
         let w = DispatchWorkItem { [weak self] in
             guard let self, self.state != .playing, self.state != .looking else { return }
             if self.state == .paused { self.halt() }
+            self.endRecording()
             self.engine.stop()
         }
         rest = w; DispatchQueue.main.asyncAfter(deadline: .now() + quiet, execute: w)
@@ -203,7 +207,7 @@ extension AVAudioPCMBuffer {
     package func say(_ message: String) { clear(); state = .message(message); settle() }
     package func nudge(_ by: Double) { speed = min(max(((speed + by) * 10).rounded() / 10, Self.speedRange.lowerBound), Self.speedRange.upperBound) }
 
-    private func clear() { halt(); cache.values.forEach { $0.filling?.cancel() }; cache = [:]; queue = []; index = 0; word = 0; trying = nil; notice = nil }
+    private func clear() { halt(); wrapUp(); cache.values.forEach { $0.filling?.cancel() }; cache = [:]; queue = []; index = 0; word = 0; trying = nil; notice = nil }
     private func begin(_ new: [Passage], with v: Voice?, at i: Int = 0, word: Int = 0) {
         clear(); trying = v; queue = new
         new.isEmpty ? stop() : play(from: min(i, new.count - 1), word: word)
@@ -211,9 +215,17 @@ extension AVAudioPCMBuffer {
     private func halt() { run?.cancel(); run = nil; ticker?.invalidate(); node.stop(); playing = nil; heard() }
     private func finish() {
         let n = notice
+        wrapUp()
         if lingers, trying == nil { halt(); state = .finished } else { stop(); notice = n }
         settle()
     }
+    /// The last moment of sound is still on its way to the recording when a reading ends.
+    private func wrapUp() {
+        guard let r = recording, !wrapping else { return }
+        wrapping = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in if let self, self.recording === r { self.endRecording() } }
+    }
+    package func endRecording() { recording?.close(); recording = nil; wrapping = false }
     private func applySpeed() { if let p = playing { stretch.rate = Float(speed / p.speed) } }
 
     // MARK: Playback
@@ -221,6 +233,8 @@ extension AVAudioPCMBuffer {
     private func play(from i: Int, word first: Int = 0) {
         halt()
         index = i; word = first; state = .playing
+        if wrapping { endRecording() }
+        if recording == nil, trying == nil, let folder = recordTo() { recording = Recording(stretch, in: folder) }
         run = Task { [weak self] in
             var at = i
             while let self, !Task.isCancelled, at < self.queue.count {   // the queue can grow while this runs
@@ -252,6 +266,7 @@ extension AVAudioPCMBuffer {
         if !engine.isRunning { engine.prepare(); try engine.start() }
         playing = clip; started = Date()
         applySpeed()
+        recording?.heard(clip, passage: index, word: word, speed: speed)
         node.stop()   // restarts the player's clock, which the word marker reads
         queued = 0; gap = 0; opening = seconds
         tick(from: max(word, clip.first))   // over Bluetooth the marker would otherwise step back a word or two first
@@ -321,6 +336,7 @@ extension AVAudioPCMBuffer {
         let sofar = first > 0 ? text[..<words[first].range.lowerBound] : ""
         do { try await render(from(first), v, into: clip, (before.map { $0 + "\n" } ?? "") + sofar, after, after: skipped) } catch {
             try Task.checkCancellation()
+            clip.log.append("  stopped: \(error)")
             var why = error is VoiceError ? error.localizedDescription : "\(v.engine.name) couldn't be reached"
             // If it broke off halfway, carry on from the word it was in.
             let here = clip.times.map { $0.firstIndex(of: .infinity) ?? words.count } ?? first, at = max(first, here - 1)
@@ -352,6 +368,7 @@ extension AVAudioPCMBuffer {
         let text = Pronounce.text(written), count = Match.words(text).count, start = clip.made
         func carried(_ t: [Double]) -> [Double]? { Timing.carry(written, text, t).map { known + $0.map { $0 + start } } }
         var all: [Double]?
+        clip.log.append("  \(v.name) (\(v.engine.name)), made at \(String(format: "%.1f", clip.speed))×, was given:\n" + text.split(separator: "\n").map { "    " + $0 }.joined(separator: "\n"))
         func got(_ p: Snippet) {
             clip.add(p.buffer); elevenCredits += p.credits
             all = p.words

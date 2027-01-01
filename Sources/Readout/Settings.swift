@@ -85,6 +85,7 @@ struct SettingsView: View {
     var shortcutChanged: () -> Void = {}
     @AppStorage("follow") private var follow = true
     @AppStorage("markerStyle") private var look = MarkerStyle.box.rawValue
+    @AppStorage("keepRecordings") private var keep = true
     @State var tab = 0
     @State private var peek: MarkerStyle??
     @State private var draft = ""
@@ -124,6 +125,12 @@ struct SettingsView: View {
             Card {
                 Line("Read or pause", "Select text first to read only that.") { ShortcutButton(changed: shortcutChanged) }
                 Line("Read from any word", "While it's reading, hold ⌥ and click the word.") { Text("⌥ click").font(.system(size: 13, weight: .semibold)) }
+                Line("Keep recordings", "On this Mac, for 30 days.") {
+                    HStack(spacing: 12) {
+                        PlainButton("Show") { Recordings.show() }
+                        Toggle("Keep recordings", isOn: $keep).toggleStyle(.switch).labelsHidden()
+                    }
+                }
                 LoginLine()
             }
             Card {

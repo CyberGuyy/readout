@@ -10,6 +10,13 @@ Look.accent = .white
 Look.ink = Color(red: 0.11, green: 0.11, blue: 0.125)
 Look.on = Color(white: 0.55)
 
+/// Everything read is kept for a month, on this Mac only, so a strange noise can be found again.
+enum Recordings {
+    static let folder = URL.applicationSupportDirectory.appending(path: "Readout/Recordings")
+    static var on: Bool { UserDefaults.standard.object(forKey: "keepRecordings") as? Bool ?? true }
+    static func show() { try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true); NSWorkspace.shared.open(folder) }
+}
+
 @MainActor final class App: NSObject, NSApplicationDelegate {
     let reader = Reader(lingers: true, speed: 1.5), follower = Follower(), aim = Aim(), source = Source()
     private(set) var narration = Narration()
@@ -40,6 +47,7 @@ Look.on = Color(white: 0.55)
         // Published values arrive just before they change, so look a moment later.
         reader.$state.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] _ in self?.refresh() }.store(in: &watch)
         reader.$notice.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] _ in self?.panel.fit() }.store(in: &watch)
+        reader.recordTo = { Recordings.on ? Recordings.folder : nil }
         reader.heard = { [weak self] in self?.follow() }
         aim.pick = { [weak self] in self?.read(from: $0, in: $1) }
         Hotkey.shared.action = { [weak self] in self?.trigger() }
@@ -50,6 +58,7 @@ Look.on = Color(white: 0.55)
         }
     }
 
+    func applicationWillTerminate(_ n: Notification) { reader.endRecording() }
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool { openSettings(); return true }
 
     @objc private func clicked() {
@@ -58,6 +67,7 @@ Look.on = Color(white: 0.55)
             let m = NSMenu()
             m.addItem(withTitle: "Read the screen", action: #selector(readNow), keyEquivalent: "").target = self
             if reader.state != .idle { m.addItem(withTitle: "Stop", action: #selector(stop), keyEquivalent: "").target = self }
+            m.addItem(withTitle: "Show recordings", action: #selector(showRecordings), keyEquivalent: "").target = self
             m.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: "").target = self
             m.addItem(.separator())
             m.addItem(withTitle: "Quit Readout", action: #selector(NSApplication.terminate), keyEquivalent: "")
@@ -68,6 +78,7 @@ Look.on = Color(white: 0.55)
 
     @objc private func readNow() { reader.stop(); trigger() }
     @objc private func stop() { reader.stop() }
+    @objc private func showRecordings() { Recordings.show() }
 
     /// Playing: pause. Looking: never mind. Paused on the same message: carry on. Anything else: read what's in front now.
     private func trigger() {

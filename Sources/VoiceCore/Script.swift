@@ -86,7 +86,8 @@ package enum Script {
             if lines > 2 || text.count > 90 { return lines > 2 ? "There's a \(lines)-line code block here." : "There's a line of code here." }
         }
         var s = clean(text)
-        if let last = s.last, last.isLetter || last.isNumber || ")\"'”’%".contains(last) { s += "." }
+        // A quote that ends in "?" has ended already. Voices stumble over "?."
+        if let end = s.last(where: { !")\"'”’".contains($0) }), !".?!…".contains(end), let last = s.last, last.isLetter || last.isNumber || ")\"'”’%".contains(last) { s += "." }
         return s
     }
 

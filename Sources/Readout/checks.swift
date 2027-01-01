@@ -43,6 +43,8 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
     same("voice tags neutralised", Script.clean("<whisper>hi</whisper> [laugh]"), "whisper hi /whisper laugh")
     same("emoji", Script.clean("✅ Done 🎉"), "Done")
     same("russian", Script.spoken("Готово, всё работает"), "Готово, всё работает.")
+    same("a question in quotes has ended already", [Script.spoken("Ask: \"Which one?\""), Script.spoken("It said \"done\""), Script.spoken("(Nothing else.)")], ["Ask: \"Which one?\"", "It said \"done\".", "(Nothing else.)"])
+    same("a foreign word in English letters", Pronounce.latin("the AI (Ишка) builds a café, объявление too"), "the AI (Ishka) builds a café, obyavleniye too")
     same("code", Script.spoken("a\nb\nc\nd", .code), "There's a 4-line code block here.")
     let long = Array(repeating: "This is a sentence of a sensible length.", count: 40).joined(separator: " ")
     let parts = clips([Block(kind: .text, text: long)])
@@ -162,6 +164,29 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
         r.speed = 2; r.toggle()
         let fast = await until(15) { r.state == .finished } ?? 99
         has("2x is about twice as fast (\(slow) then \(fast))", fast < slow * 0.65)
+
+        // Recordings: what was heard, and what the voice was given
+        let kept = FileManager.default.temporaryDirectory.appending(path: "readout-checks-\(getpid())"), files = FileManager.default
+        try? files.createDirectory(at: kept, withIntermediateDirectories: true)
+        for n in ["2020-01-01 10.00.00.m4a", "2020-01-01 10.00.00.txt", "mine.txt"] { files.createFile(atPath: kept.appending(path: n).path, contents: Data("x".utf8)) }
+        @MainActor func saved(_ kind: String) -> [URL] { ((try? files.contentsOfDirectory(at: kept, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == kind }.sorted { $0.path < $1.path } }
+        r.recordTo = { kept }; r.speed = 1.5
+        let t0 = Date(); start(["This is v2, and it is being recorded.", "And so is this second part."], .mac)
+        _ = await until(10) { r.word > 2 }; r.pause(); await wait(2); r.resume()
+        _ = await until(15) { r.state == .finished }; let took = Date().timeIntervalSince(t0); await wait(0.6)
+        let sound = saved("m4a").first.flatMap { try? AVAudioFile(forReading: $0) }, length = sound.map { Double($0.length) / $0.fileFormat.sampleRate } ?? 0
+        has("a reading is recorded, without its pause (\(length)s of \(took)s)", saved("m4a").count == 1 && length > 2 && length < took - 1.5)
+        var loudest: Float = 0
+        if let sound, let b = AVAudioPCMBuffer(pcmFormat: sound.processingFormat, frameCapacity: AVAudioFrameCount(sound.length)) { try? sound.read(into: b); loudest = (0..<Int(b.frameLength)).map { abs(b.floatChannelData![0][$0]) }.max() ?? 0 }
+        has("with the sound in it, though the speakers are off (\(loudest))", loudest > 0.05)
+        let told = saved("txt").first.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+        has("and what the voice was given", told.contains("Mac voice") && told.contains("version two") && told.contains("passage 2")); print(told)
+        has("old recordings go, other files stay", !files.fileExists(atPath: kept.appending(path: "2020-01-01 10.00.00.m4a").path) && files.fileExists(atPath: kept.appending(path: "mine.txt").path))
+        start(["Stopped."], .mac); r.stop(); start(["This one follows straight after."], .mac); _ = await until(10) { r.state == .finished }; await wait(0.6)
+        has("one stopped before it spoke leaves nothing", saved("m4a").count == 2 && saved("txt").count == 3)
+        r.sample(.mac); _ = await until(5) { r.sounding }; r.stop(); await wait(0.5); has("trying a voice isn't recorded", saved("m4a").count == 2)
+        r.recordTo = { nil }; start(["Not this one."], .mac); _ = await until(10) { r.state == .finished }; await wait(0.5); has("nor anything once it's off", saved("m4a").count == 2)
+        try? files.removeItem(at: kept)
         }
         if part == "sound" { done() }
         FakeEleven.standInIfOffline()
