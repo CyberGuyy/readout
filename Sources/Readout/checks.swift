@@ -292,13 +292,13 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
         // The dot keeps still and keeps its size. Only the pointer opens it, and only dragging moves it. All out of sight.
         let at = Source(), dot = PlayerPanel(reader: r, source: at, settings: {}, hover: { _ in })
         start(["The dot stays small while this is being read, and opens up under the pointer."], .mac); dot.show(at: NSPoint(x: -5000, y: -5000)); _ = await until(10) { r.word > 1 }; await wait(0.5)
-        let small = dot.frame; same("the dot is a dot", small.size, NSSize(width: PlayerView.size, height: PlayerView.size))
+        let small = dot.frame; let across = PlayerView.size + 2 * PlayerView.edge; same("the dot is a dot", small.size, NSSize(width: across, height: across))
         r.pause(); await wait(0.5); same("the same size when paused", dot.frame, small)
         at.over = true; await wait(0.5); let big = dot.frame; at.over = false; await wait(0.7)
         has("opens to the left under the pointer (\(big.width) wide)", big.width > 150 && big.maxX == small.maxX && big.maxY == small.maxY && big.height == small.height); same("and closes again", dot.frame, small)
         at.right = true; at.over = true; await wait(0.5); let flipped = dot.frame; at.over = false; await wait(0.7); has("or to the right, with the dot where it was", flipped.minX == small.minX && flipped.width == big.width); at.right = false; dot.fit(); await wait(0.4)
         var hand = NSPoint(x: -5000, y: -5000); dot.pointer = { hand }
-        func mouse(_ t: NSEvent.EventType) { if let e = NSEvent.mouseEvent(with: t, location: NSPoint(x: 20, y: 20), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: dot.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { dot.sendEvent(e) } }
+        func mouse(_ t: NSEvent.EventType) { if let e = NSEvent.mouseEvent(with: t, location: NSPoint(x: across / 2, y: across / 2), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: dot.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { dot.sendEvent(e) } }
         mouse(.leftMouseDown); await wait(0.1); mouse(.leftMouseUp); await wait(0.2); same("a click carries on", r.state, .playing)
         let was = UserDefaults.standard.array(forKey: "dot")
         mouse(.leftMouseDown); hand.x += 60; mouse(.leftMouseDragged); hand.x += 40; mouse(.leftMouseDragged); mouse(.leftMouseUp); await wait(0.5)
@@ -392,10 +392,15 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
 /// Pictures of the player and the settings, drawn by the app's own code: READOUT_SHOTS=folder ./build.sh test readout
 @MainActor func shoot(_ view: some View, _ name: String, _ folder: String, wait: Double = 1.2, behind: Color? = nil) {
     let sky = LinearGradient(colors: [Color(red: 0.16, green: 0.24, blue: 0.42), Color(red: 0.55, green: 0.42, blue: 0.5), Color(red: 0.86, green: 0.55, blue: 0.4)], startPoint: .topLeading, endPoint: .bottomTrailing)
-    let framed = view.fixedSize().padding(36).background { if let behind { behind } else { sky } }
-    let w = NSWindow(contentRect: NSRect(x: -5000, y: -5000, width: 540, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
+    // Lines of text behind it, so the glass has something to bend.
+    let page = VStack(alignment: .leading, spacing: 9) { ForEach(0..<40, id: \.self) { i in Text("The build is done and every check passes, so it's ready to use whenever you are.").font(.system(size: 14)).lineLimit(1).fixedSize().offset(x: -Double(i * 37 % 90)) } }
+    let framed = view.fixedSize().padding(36).background { ZStack { if let behind { behind } else { sky }; page.foregroundStyle(behind == nil ? .white : .black) }.clipped() }
+    let w = NSWindow(contentRect: NSRect(x: 40, y: 40, width: 540, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
     let v = NSHostingView(rootView: framed); w.contentView = v; w.isReleasedWhenClosed = false
-    w.setContentSize(v.fittingSize); w.orderFrontRegardless(); RunLoop.main.run(until: Date().addingTimeInterval(wait))
-    let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!; v.cacheDisplay(in: v.bounds, to: rep)
-    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(folder)/\(name).png")); w.close()
+    // One pixel of it is on the screen, in the bottom left corner. Right off the screen, macOS doesn't draw it at all.
+    w.collectionBehavior = [.stationary, .ignoresCycle]; w.ignoresMouseEvents = true; w.setContentSize(v.fittingSize)
+    w.setFrameOrigin(NSPoint(x: 1 - w.frame.width, y: 1 - w.frame.height)); w.orderFrontRegardless(); RunLoop.main.run(until: Date().addingTimeInterval(wait))
+    // Only the window server draws glass, so the picture has to come from it.
+    let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", "-o", "-l\(w.windowNumber)", "\(folder)/\(name).png"]
+    try? p.run(); p.waitUntilExit(); w.close()
 }

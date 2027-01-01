@@ -1,5 +1,5 @@
-// The dot: one small round button that floats while Readout reads. Its ring is the progress. The other controls slide
-// out beside it under the pointer. It never shows the words: those are on the page, with the marker on them.
+// The dot: one small round button of Liquid Glass that floats while Readout reads. Its ring is the progress. The other
+// controls flow out of it under the pointer, as a second piece of glass. It never shows the words: those are on the page, with the marker on them.
 import SwiftUI
 import VoiceCore
 
@@ -31,17 +31,17 @@ private struct Dot: View {
             switch reader.state { case .playing, .paused, .finished: reader.toggle(); default: reader.stop() }
         } label: {
             ZStack {
-                if case .message = reader.state {} else { Circle().stroke(.white.opacity(0.2), lineWidth: 2.5) }
+                if case .message = reader.state {} else { Circle().stroke(.white.opacity(0.22), lineWidth: 2.5) }
                 if reader.state == .looking {
                     TimelineView(.animation(paused: still)) { t in
                         arc(0.25).rotationEffect(.degrees(still ? 0 : t.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.6) / 1.6 * 360))
                     }
                 } else { arc(done) }
-                if let symbol { Image(systemName: symbol).font(.system(size: 13, weight: .bold)) }
+                if let symbol { Image(systemName: symbol).font(.system(size: 15, weight: .bold)) }
             }
-            .padding(3).frame(width: PlayerView.size, height: PlayerView.size).contentShape(Circle())
+            .padding(4.5).frame(width: PlayerView.size, height: PlayerView.size).contentShape(Circle())
         }
-        .buttonStyle(Press()).help("\(name) (\(Shortcut.current.label))").accessibilityLabel(name)
+        .buttonStyle(.plain).help("\(name) (\(Shortcut.current.label))").accessibilityLabel(name)
         .accessibilityValue(reader.queue.isEmpty ? "" : "\(Int(done * 100)) percent read")
     }
     private func arc(_ to: Double) -> some View {
@@ -56,27 +56,12 @@ private struct SpeedButton: View {
     private static let steps = [1, 1.2, 1.5, 1.8, 2]
     var body: some View {
         Button { reader.speed = Self.steps.first { $0 > reader.speed + 0.01 } ?? Self.steps[0] } label: {
-            Text(String(format: "%.1f×", reader.speed)).font(.system(size: 13, weight: .semibold)).monospacedDigit()
-                .frame(width: 42, height: 28).background(Capsule().fill(.white.opacity(over ? 0.12 : 0))).contentShape(Capsule())
+            Text(String(format: "%.1f×", reader.speed)).font(.system(size: 14, weight: .semibold)).monospacedDigit()
+                .frame(width: 46, height: 34).background(Capsule().fill(.white.opacity(over ? 0.16 : 0))).contentShape(Capsule())
         }
         .buttonStyle(Press()).onHover { over = $0 }.help("Change the speed")
         .accessibilityLabel("Speed").accessibilityValue(String(format: "%.1f", reader.speed))
         .accessibilityAdjustableAction { reader.nudge($0 == .increment ? 0.1 : -0.1) }
-    }
-}
-
-/// A circle that stretches. Drawn as a path: SwiftUI's own rounded rectangle leaves stray lines when it's this round.
-struct Pill: Shape {
-    var inset: CGFloat = 0
-    func path(in r: CGRect) -> Path {
-        let r = r.insetBy(dx: inset, dy: inset), k = min(PlayerView.size / 2 - inset, r.width / 2, r.height / 2)
-        return Path { p in
-            p.addArc(center: CGPoint(x: r.minX + k, y: r.minY + k), radius: k, startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false)
-            p.addArc(center: CGPoint(x: r.maxX - k, y: r.minY + k), radius: k, startAngle: .degrees(270), endAngle: .degrees(0), clockwise: false)
-            p.addArc(center: CGPoint(x: r.maxX - k, y: r.maxY - k), radius: k, startAngle: .degrees(0), endAngle: .degrees(90), clockwise: false)
-            p.addArc(center: CGPoint(x: r.minX + k, y: r.maxY - k), radius: k, startAngle: .degrees(90), endAngle: .degrees(180), clockwise: false)
-            p.closeSubpath()
-        }
     }
 }
 
@@ -88,7 +73,9 @@ struct PlayerView: View {
     @State private var leaving: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.accessibilityVoiceOverEnabled) private var spoken
-    static let size: CGFloat = 40, shape = Pill()
+    @Namespace private var glass
+    static let size: CGFloat = 44, gap: CGFloat = 8
+    static let edge: CGFloat = 16      // clear space round the glass, for its shadow and its give when it's pressed
 
     private enum Beside: Equatable { case nothing, controls, message(String) }
     private var beside: Beside {
@@ -97,46 +84,60 @@ struct PlayerView: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            if source.right { dot; extra } else { extra; dot }
+        // Closer than the gap, two pieces of glass run together: that's how the controls come out of the dot.
+        GlassEffectContainer(spacing: Self.gap - 1) {
+            HStack(alignment: .top, spacing: Self.gap) {
+                if source.right { dot; extra } else { extra; dot }
+            }
         }
         .foregroundStyle(.white)
-        .background(Look.ink, in: Self.shape).overlay(Pill(inset: 0.5).stroke(.white.opacity(0.16)).allowsHitTesting(false))
-        .contentShape(Self.shape).onHover(perform: hovered)
+        .contentShape(Rectangle()).onHover(perform: hovered)
         .contextMenu {
             if let app = source.app { Button("Go to \(app.localizedName ?? "the app")") { app.activate() } }
             Button("Settings…", action: settings)
             Button("Stop") { reader.stop() }
         }
-        .animation(still ? nil : .easeOut(duration: 0.18), value: beside)
+        .animation(still ? nil : .smooth(duration: 0.3), value: beside)
         .onChange(of: beside) { resized() }
+        .padding(Self.edge)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: source.right ? .topLeading : .topTrailing)
         .environment(\.colorScheme, .dark)
     }
 
-    private var dot: some View { Dot(reader: reader, over: source.over) }
+    private var dot: some View { Dot(reader: reader, over: source.over).modifier(Glass(shape: Circle())).glassEffectID("dot", in: glass) }
+
+    /// Glass, darkened a little so that white can be read on it over a white page too, with light catching its rim.
+    private struct Glass<S: InsettableShape>: ViewModifier {
+        let shape: S
+        var dark = 0.3
+        func body(content: Content) -> some View {
+            content.background(Look.ink.opacity(dark), in: shape)
+                .overlay(shape.strokeBorder(LinearGradient(stops: [.init(color: .white.opacity(0.55), location: 0), .init(color: .white.opacity(0.08), location: 0.35), .init(color: .white.opacity(0.05), location: 0.65), .init(color: .white.opacity(0.35), location: 1)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1).allowsHitTesting(false))
+                .glassEffect(.regular.interactive(), in: shape)
+        }
+    }
 
     @ViewBuilder private var extra: some View {
         switch beside {
         case .nothing: EmptyView()
         case .message(let m):
             Text(m).font(.system(size: 14, weight: .medium)).lineSpacing(2).frame(width: 236, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, 11).padding(source.right ? .trailing : .leading, 18).padding(source.right ? .leading : .trailing, 4).transition(.opacity)
+                .padding(.vertical, 13).padding(.horizontal, 18).modifier(Glass(shape: RoundedRectangle(cornerRadius: Self.size / 2, style: .continuous), dark: 0.42)).glassEffectID("beside", in: glass)
         case .controls:
-            HStack(spacing: 2) {
+            HStack(spacing: 0) {
                 if source.right { skips; SpeedButton(reader: reader); trouble; close } else { close; trouble; SpeedButton(reader: reader); skips }
             }
-            .frame(height: Self.size).padding(.horizontal, 6).transition(.opacity)
+            .frame(height: Self.size).padding(.horizontal, 5).modifier(Glass(shape: Capsule())).glassEffectID("beside", in: glass)
         }
     }
-    private var close: some View { IconButton(symbol: "xmark", label: "Stop and close", size: 12) { reader.stop() } }
+    private var close: some View { IconButton(symbol: "xmark", label: "Stop and close", size: 14, room: 34) { reader.stop() } }
     @ViewBuilder private var skips: some View {
-        IconButton(symbol: "backward.fill", label: "Back") { reader.skip(-1) }
-        IconButton(symbol: "forward.fill", label: "Skip") { reader.skip(1) }
+        IconButton(symbol: "backward.fill", label: "Back", size: 14, room: 34) { reader.skip(-1) }
+        IconButton(symbol: "forward.fill", label: "Skip", size: 14, room: 34) { reader.skip(1) }
     }
     /// Why it isn't the voice that was asked for. Settings says it in full.
     @ViewBuilder private var trouble: some View {
-        if let n = reader.notice { IconButton(symbol: "exclamationmark.triangle.fill", label: n, size: 12, action: settings) }
+        if let n = reader.notice { IconButton(symbol: "exclamationmark.triangle.fill", label: n, size: 14, room: 34, action: settings) }
     }
 
     /// Opens at once, but waits a moment before closing, so passing over the edge doesn't make it flap.
@@ -162,7 +163,7 @@ final class PlayerPanel: NSPanel {
         super.init(contentRect: NSRect(x: 0, y: 0, width: PlayerView.size, height: PlayerView.size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         host = NSHostingView(rootView: PlayerView(reader: reader, source: source, settings: settings, hover: hover, resized: { [weak self] in DispatchQueue.main.async { self?.fit() } }))
         contentView = host
-        isOpaque = false; backgroundColor = .clear; hasShadow = true
+        isOpaque = false; backgroundColor = .clear; hasShadow = false   // the glass has its own
         level = .statusBar; hidesOnDeactivate = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         title = "Readout player"
@@ -208,7 +209,7 @@ final class PlayerPanel: NSPanel {
         if let p { home = p }
         turn(); source.over = false
         setFrame(spot(host.fittingSize), display: true)
-        alphaValue = 0; orderFrontRegardless(); invalidateShadow()
+        alphaValue = 0; orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { c in c.duration = still ? 0 : 0.2; animator().alphaValue = 1 }
     }
     func go() {
@@ -225,17 +226,17 @@ final class PlayerPanel: NSPanel {
         // Room to grow comes first; when it closes, the window waits for the drawing to get there.
         shrink?.cancel()
         let size = host.fittingSize
-        setFrame(spot(NSSize(width: max(size.width, frame.width), height: max(size.height, frame.height))), display: true); invalidateShadow()
+        setFrame(spot(NSSize(width: max(size.width, frame.width), height: max(size.height, frame.height))), display: true)
         let w = DispatchWorkItem { [weak self] in
             guard let self, !self.dragging else { return }
-            self.setFrame(self.spot(self.host.fittingSize), display: true); self.invalidateShadow()
+            self.setFrame(self.spot(self.host.fittingSize), display: true)
         }
-        shrink = w; DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: w)
+        shrink = w; DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: w)
     }
 
     /// Where the window goes for the dot to be at home.
     private func spot(_ size: NSSize) -> NSRect {
-        let r = PlayerView.size / 2
+        let r = PlayerView.size / 2 + PlayerView.edge
         return NSRect(x: source.right ? home.x - r : home.x + r - size.width, y: home.y + r - size.height, width: size.width, height: size.height)
     }
     private func turn() {
