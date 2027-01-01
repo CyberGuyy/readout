@@ -26,7 +26,7 @@ package struct Press: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var still
     package init() {}
     package func makeBody(configuration c: Configuration) -> some View {
-        c.label.scaleEffect(c.isPressed && !still ? 0.92 : 1).animation(.spring(duration: 0.22, bounce: 0.4), value: c.isPressed)
+        c.label.scaleEffect(c.isPressed && !still ? 0.96 : 1).animation(.easeOut(duration: 0.12), value: c.isPressed)
     }
 }
 
@@ -37,7 +37,7 @@ package struct PlainButton: View {
     package init(_ label: String, on: Bool = false, action: @escaping () -> Void) { self.label = label; self.on = on; self.action = action }
     package var body: some View {
         Button(action: action) {
-            Text(label).font(.system(size: 13, weight: .semibold)).padding(.horizontal, 12).padding(.vertical, 6)
+            Text(label).font(.system(size: 13, weight: .semibold)).fixedSize().padding(.horizontal, 12).padding(.vertical, 6)
                 .foregroundStyle(on ? Look.ink : .white)
                 .background(Capsule().fill(on ? AnyShapeStyle(Look.accent) : AnyShapeStyle(.white.opacity(over ? 0.18 : 0.11)))).contentShape(Capsule())
         }.buttonStyle(Press()).onHover { over = $0 }
@@ -58,23 +58,39 @@ package struct SpeedStepper: View {
     }
 }
 
-/// Tabs drawn as one strip; the chosen one is filled in.
+/// Tabs drawn as one strip; the chosen one is raised.
 package struct Tabs: View {
     let names: [String]
     @Binding var at: Int
     @Namespace private var space
     package init(_ names: [String], at: Binding<Int>) { self.names = names; _at = at }
     package var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 0) {
             ForEach(names.indices, id: \.self) { i in
-                Button { withAnimation(.spring(duration: 0.3, bounce: 0.25)) { at = i } } label: {
-                    Text(names[i]).font(.system(size: 13, weight: .semibold)).foregroundStyle(at == i ? Look.ink : .white)
-                        .padding(.horizontal, 14).padding(.vertical, 6)
-                        .background { if at == i { RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Look.accent).matchedGeometryEffect(id: "tab", in: space) } }
-                        .contentShape(Rectangle())
+                Button { withAnimation(.easeOut(duration: 0.18)) { at = i } } label: {
+                    Text(names[i]).font(.system(size: 13, weight: .semibold))
+                        .padding(.horizontal, 16).padding(.vertical, 7)
+                        .background { if at == i { Capsule().fill(.white.opacity(0.18)).matchedGeometryEffect(id: "tab", in: space) } }
+                        .contentShape(Capsule())
                 }.buttonStyle(.plain).accessibilityAddTraits(at == i ? .isSelected : [])
             }
-        }.padding(3).background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.white.opacity(0.08)))
+        }.padding(3).background(Capsule().fill(.white.opacity(0.07)))
+    }
+}
+
+/// Lines that belong together, with a hairline between them.
+package struct Card<Content: View>: View {
+    let content: Content
+    package init(@ViewBuilder _ content: () -> Content) { self.content = content() }
+    package var body: some View {
+        VStack(spacing: 0) {
+            Group(subviews: content) { lines in
+                ForEach(lines) { line in
+                    if line.id != lines.first?.id { Rectangle().fill(.white.opacity(0.08)).frame(height: 1).padding(.leading, 16) }
+                    line.padding(.horizontal, 16).padding(.vertical, 11)
+                }
+            }
+        }.background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.white.opacity(0.06)))
     }
 }
 
@@ -86,11 +102,11 @@ package struct Line<Control: View>: View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.system(size: 14, weight: .medium))
-                if let more { Text(more).font(.system(size: 13)).foregroundStyle(.white.opacity(0.75)).fixedSize(horizontal: false, vertical: true) }
+                if let more { Text(more).font(.system(size: 13)).foregroundStyle(.white.opacity(0.8)).fixedSize(horizontal: false, vertical: true) }
             }
             Spacer(minLength: 0)
             control
-        }.frame(minHeight: 30)
+        }.frame(minHeight: 28)
     }
 }
 
@@ -108,64 +124,82 @@ package struct LoginLine: View {
 
 // MARK: - Voices
 
-private struct VoiceCell: View {
+private struct VoiceRow: View {
     @ObservedObject var reader: Reader
     let voice: Voice
     @State private var over = false
     var body: some View {
         let chosen = reader.voice.id == voice.id, playing = reader.trying?.id == voice.id
-        HStack(spacing: 4) {
+        HStack(spacing: 6) {
             Button { reader.sample(voice) } label: {
                 Image(systemName: playing ? "stop.fill" : "play.fill").font(.system(size: 11, weight: .bold)).contentTransition(.symbolEffect(.replace))
-                    .frame(width: 30, height: 38).contentShape(Rectangle())
+                    .foregroundStyle(playing ? Look.accent : .white)
+                    .frame(width: 32, height: 40).contentShape(Rectangle())
             }.buttonStyle(Press()).help(playing ? "Stop" : "Hear \(voice.name)").accessibilityLabel(playing ? "Stop" : "Hear \(voice.name)")
             Button { reader.choose(voice) } label: {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(voice.name).font(.system(size: 14, weight: .semibold))
-                    if !voice.note.isEmpty { Text(voice.note).font(.system(size: 12)).opacity(0.8) }
-                }.lineLimit(1).frame(maxWidth: .infinity, minHeight: 38, alignment: .leading).contentShape(Rectangle())
+                HStack(spacing: 10) {
+                    Text(voice.name).font(.system(size: 14, weight: .semibold)).frame(minWidth: 100, alignment: .leading).layoutPriority(1)
+                    Text(voice.note).font(.system(size: 13)).foregroundStyle(.white.opacity(0.8))
+                    Spacer(minLength: 0)
+                    if chosen { Image(systemName: "checkmark").font(.system(size: 13, weight: .bold)).foregroundStyle(Look.accent) }
+                }.lineLimit(1).frame(minHeight: 40).contentShape(Rectangle())
             }.buttonStyle(.plain).help(voice.note).accessibilityLabel("Use \(voice.name). \(voice.note)").accessibilityAddTraits(chosen ? .isSelected : [])
         }
-        .padding(.vertical, 3).padding(.leading, 4).padding(.trailing, 8)
-        .foregroundStyle(chosen ? Look.ink : .white)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(chosen ? AnyShapeStyle(Look.accent) : AnyShapeStyle(.white.opacity(over ? 0.12 : 0.06))))
-        .animation(.spring(duration: 0.25, bounce: 0.2), value: chosen)
+        .padding(.leading, 6).padding(.trailing, 14)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.white.opacity(chosen ? 0.13 : over ? 0.07 : 0)))
         .onHover { over = $0 }
+    }
+}
+
+/// The voice in use, big, with the two things to do with it: hear it, and set how fast it talks.
+private struct CurrentVoice: View {
+    @ObservedObject var reader: Reader
+    var body: some View {
+        let playing = reader.trying?.id == reader.voice.id
+        HStack(spacing: 14) {
+            Button { reader.sample(reader.voice) } label: {
+                Image(systemName: playing ? "stop.fill" : "play.fill").font(.system(size: 17, weight: .bold)).contentTransition(.symbolEffect(.replace))
+                    .foregroundStyle(Look.ink).frame(width: 48, height: 48).background(Circle().fill(Look.accent)).contentShape(Circle())
+            }.buttonStyle(Press()).accessibilityLabel(playing ? "Stop" : "Hear \(reader.voice.name)")
+            VStack(alignment: .leading, spacing: 2) {
+                Text(reader.voice.name).font(.system(size: 22, weight: .semibold))
+                Text(reader.voice.note.isEmpty ? reader.voice.engine.name : reader.voice.note).font(.system(size: 13)).foregroundStyle(.white.opacity(0.8))
+            }.lineLimit(1)
+            Spacer(minLength: 12)
+            SpeedStepper(reader: reader).padding(3).background(Capsule().fill(.white.opacity(0.08)))
+        }
     }
 }
 
 package struct VoicePage: View {
     @ObservedObject var reader: Reader
+    @State private var place = ScrollPosition(idType: Voice.ID.self)
     package init(reader: Reader) { self.reader = reader }
     private static let groups: [(String, Voice.Engine)] = [("Free, on this Mac", .kokoro), ("ElevenLabs", .eleven), ("Grok", .grok), ("Backup", .mac)]
     package var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            ScrollViewReader { scroll in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        ForEach(Self.groups, id: \.0) { title, engine in
-                            let group = reader.voices.filter { $0.engine == engine }
-                            if !group.isEmpty {
-                                VStack(alignment: .leading, spacing: 7) {
-                                    Text(title).font(.system(size: 13, weight: .semibold)).padding(.leading, 2)
-                                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible())], spacing: 6) {
-                                        ForEach(group) { VoiceCell(reader: reader, voice: $0).id($0.id) }
-                                    }
-                                }
+        VStack(alignment: .leading, spacing: 18) {
+            CurrentVoice(reader: reader).padding(.horizontal, 24)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    ForEach(Self.groups, id: \.0) { title, engine in
+                        let group = reader.voices.filter { $0.engine == engine }
+                        if !group.isEmpty {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(title).font(.system(size: 13, weight: .semibold)).padding(.leading, 14).padding(.bottom, 4)
+                                ForEach(group) { VoiceRow(reader: reader, voice: $0).id($0.id) }
                             }
                         }
-                    }.padding(.horizontal, 20)
-                }
-                .frame(height: 372)
-                .onChange(of: reader.voices.count, initial: true) { DispatchQueue.main.async { scroll.scrollTo(reader.voice.id, anchor: .center) } }
+                    }
+                }.scrollTargetLayout().padding(.horizontal, 14).padding(.vertical, 14)
             }
-            if let n = reader.notice { Label(n, systemImage: "exclamationmark.triangle.fill").font(.system(size: 13)).padding(.horizontal, 20) }
-            VStack(alignment: .leading, spacing: 10) {
-                Line("Speed") { SpeedStepper(reader: reader) }
-                Text("Free voices never leave this Mac. ElevenLabs and Grok are sent the words being spoken. " + (reader.usage ?? ""))
-                    .font(.system(size: 13)).foregroundStyle(.white.opacity(0.75)).fixedSize(horizontal: false, vertical: true)
-            }.padding(.horizontal, 20)
-        }.padding(.bottom, 20).task { await reader.loadVoices() }
+            .scrollPosition($place).frame(height: 352).background(.black.opacity(0.18))
+            // Shows the voice in use, once its row is there to go to.
+            .task(id: reader.voices.count) { try? await Task.sleep(for: .milliseconds(80)); place.scrollTo(id: reader.voice.id, anchor: .center) }
+            VStack(alignment: .leading, spacing: 8) {
+                if let n = reader.notice { Label(n, systemImage: "exclamationmark.triangle.fill") }
+                Text("Free voices never leave this Mac. ElevenLabs and Grok are sent the words being spoken. " + (reader.usage ?? "")).foregroundStyle(.white.opacity(0.8))
+            }.font(.system(size: 13)).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 24)
+        }.padding(.bottom, 22).task { await reader.loadVoices() }
     }
 }
 
@@ -175,10 +209,19 @@ package struct SettingsFrame<Page: View>: View {
     @Binding var at: Int
     package init(_ tabs: [String], at: Binding<Int>, @ViewBuilder page: () -> Page) { self.tabs = tabs; _at = at; self.page = page() }
     package var body: some View {
-        VStack(spacing: 18) { Tabs(tabs, at: $at).padding(.top, 14); page }
-            .foregroundStyle(.white).frame(width: 540).fixedSize(horizontal: false, vertical: true)
-            .background(Look.ink.ignoresSafeArea()).tint(Look.accent).environment(\.colorScheme, .dark)
+        VStack(spacing: 22) { Tabs(tabs, at: $at).padding(.top, 12); page }
+            .foregroundStyle(.white).frame(width: 520).fixedSize(horizontal: false, vertical: true)
+            .background { ZStack { Frost(); Look.ink.opacity(0.62) }.ignoresSafeArea() }.tint(Look.accent).environment(\.colorScheme, .dark)
     }
+}
+
+/// What's behind the window, blurred. Solid when the Mac is set to reduce transparency.
+private struct Frost: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let v = NSVisualEffectView(); v.material = .hudWindow; v.blendingMode = .behindWindow; v.state = .active
+        return v
+    }
+    func updateNSView(_ v: NSVisualEffectView, context: Context) {}
 }
 
 @MainActor package func settingsWindow(_ title: String, _ view: some View) -> NSWindow {

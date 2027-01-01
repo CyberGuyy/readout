@@ -198,16 +198,18 @@ struct SettingsView: View {
     private var skydive: some View {
         VStack(alignment: .leading, spacing: 16) {
             ScrollView { Text(text).font(.system(size: 13)).lineSpacing(3).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(14) }
-                .frame(height: 210).background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.white.opacity(0.06)))
-            Line("Teach Skydive to use this", "Paste it in the ChatGPT app: Skydive settings, Custom instructions, Edit.") {
-                PlainButton(copied ? "Copied" : "Copy instructions", on: true) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string); copied = true }
+                .frame(height: 210).background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.white.opacity(0.06)))
+            Card {
+                Line("Teach Skydive to use this", "Paste it in the ChatGPT app: Skydive settings, Custom instructions, Edit.") {
+                    PlainButton(copied ? "Copied" : "Copy instructions", on: true) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string); copied = true }
+                }
+                Line("Go to the box") { ShortcutButton { text = Guide.instructions; copied = false } }
+                Line("Read notes aloud") { Toggle("Read notes aloud", isOn: $radio.readNotes).toggleStyle(.switch).labelsHidden() }
+                Line("Mute the mic while it speaks", "For when Skydive answers its own voice. Works on the Mac's speakers. You can't talk over it.") {
+                    Toggle("Mute the mic while it speaks", isOn: $radio.muteMic).toggleStyle(.switch).labelsHidden().disabled(!Mic.canMute)
+                }
+                LoginLine()
             }
-            Line("Go to the box") { ShortcutButton { text = Guide.instructions; copied = false } }
-            Line("Read notes aloud") { Toggle("Read notes aloud", isOn: $radio.readNotes).toggleStyle(.switch).labelsHidden() }
-            Line("Mute the mic while it speaks", "For when Skydive answers its own voice. Works on the Mac's speakers. You can't talk over it.") {
-                Toggle("Mute the mic while it speaks", isOn: $radio.muteMic).toggleStyle(.switch).labelsHidden().disabled(!Mic.canMute)
-            }
-            LoginLine()
         }.padding(.horizontal, 20).padding(.bottom, 24)
     }
 }

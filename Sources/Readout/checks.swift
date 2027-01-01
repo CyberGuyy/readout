@@ -148,15 +148,18 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
     let row = [CGRect(x: 0, y: 0, width: 30, height: 16), CGRect(x: 34, y: 1, width: 20, height: 14), CGRect(x: 0, y: 24, width: 50, height: 16)]
     same("words join into lines", MarkerLayer.lines(row), [CGRect(x: 0, y: 0, width: 54, height: 16), row[2]])
     if let folder = ProcessInfo.processInfo.environment["READOUT_SHOTS"] { MainActor.assumeIsolated {
-        let r = Reader(lingers: true, speed: 1.2)
+        let r = Reader(lingers: true, speed: 1.2); r.choose(.mac)
         for (i, n) in ["voice", "follow", "general"].enumerated() { shoot(SettingsView(reader: r, tab: i), "settings-\(n)", folder) }
-        let shown = Source(); shown.app = .current; r.muted = true; r.choose(.mac)
+        let shown = Source(); shown.app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first; r.muted = true; r.choose(.mac)
         r.start(["The build is done and every check passes, so it's ready to use.", "One thing needs you.", "Should I delete the old backups, or keep them until Friday?", "They take up nine gigabytes."].map { Passage($0) })
-        shoot(PlayerView(reader: r, source: shown) {}, "player-example", folder, wait: 2.6)
+        shoot(PlayerView(reader: r, source: shown) {}, "player-reading", folder, wait: 2.2)
+        shown.over = true; shoot(PlayerView(reader: r, source: shown) {}, "player-open", folder, wait: 0.8); shown.over = false
+        r.pause(); shoot(PlayerView(reader: r, source: shown) {}, "player-paused", folder, wait: 0.8)
+        shoot(PlayerView(reader: r, source: shown) {}, "player-on-white", folder, wait: 0.8, behind: .white)
         r.look(); shoot(PlayerView(reader: r, source: Source()) {}, "player-looking", folder)
         r.say(ReadError.nothingFound.localizedDescription); shoot(PlayerView(reader: r, source: Source()) {}, "player-message", folder)
-        for (i, lit) in [false, true, true, true].enumerated() {
-            let g = Glyph.menuBar(step: i, lit: lit), big = NSImage(size: NSSize(width: 144, height: 144), flipped: false) { g.draw(in: $0); return true }
+        for (i, lit) in [false, true].enumerated() {
+            let g = Glyph.menuBar(lit: lit), big = NSImage(size: NSSize(width: 144, height: 144), flipped: false) { g.draw(in: $0); return true }
             try? NSBitmapImageRep(data: big.tiffRepresentation!)?.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(folder)/glyph-\(i).png"))
         }
     } }
@@ -278,6 +281,14 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
         start(["One.", "This second clip is long enough to get some way into before going back."], .mac); r.skip(1)
         _ = await until(15) { r.word > 6 }; r.skip(-1); same("back restarts the clip", r.index, 1); r.skip(-1); same("back again goes to the one before", r.index, 0); r.stop()
 
+        // The strip keeps its size while reading and when paused. Only the pointer opens it.
+        let at = Source(), strip = PlayerPanel(reader: r, source: at, settings: {}, hover: { _ in })
+        start(["The strip stays small while this is being read, and opens up under the pointer."], .mac); strip.setFrameOrigin(NSPoint(x: -5000, y: -5000)); strip.orderFrontRegardless(); strip.fit(); _ = await until(10) { r.word > 1 }; await wait(0.6)
+        let small = strip.frame; r.pause(); await wait(0.6); same("the strip keeps its size when paused", strip.frame, small)
+        at.over = true; await wait(0.6); let big = strip.frame; at.over = false; await wait(0.8)
+        has("opens under the pointer (\(small.height) to \(big.height))", big.height > small.height + 30 && big.maxY == small.maxY)
+        same("and closes again", strip.frame, small); r.stop(); strip.orderOut(nil)
+
         // The other app talking
         let floor = Floor("Readout", r), other = DistributedNotificationCenter.default()
         @MainActor func radio(_ on: Bool) { other.postNotificationName(on ? Floor.taken : Floor.free, object: "Dive Radio", userInfo: nil, deliverImmediately: true) }
@@ -347,10 +358,13 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
 }
 
 /// Pictures of the player and the settings, drawn by the app's own code: READOUT_SHOTS=folder ./build.sh test readout
-@MainActor func shoot(_ view: some View, _ name: String, _ folder: String, wait: Double = 1.2) {
+/// Only the window server can draw glass, so they're taken with `screencapture`, over something for the glass to bend.
+@MainActor func shoot(_ view: some View, _ name: String, _ folder: String, wait: Double = 1.2, behind: Color? = nil) {
+    let sky = LinearGradient(colors: [Color(red: 0.16, green: 0.24, blue: 0.42), Color(red: 0.55, green: 0.42, blue: 0.5), Color(red: 0.86, green: 0.55, blue: 0.4)], startPoint: .topLeading, endPoint: .bottomTrailing)
+    let framed = view.fixedSize().padding(36).background { if let behind { behind } else { sky } }
     let w = NSWindow(contentRect: NSRect(x: -5000, y: -5000, width: 540, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
-    let v = NSHostingView(rootView: view); w.contentView = v; w.isReleasedWhenClosed = false; w.backgroundColor = .clear; w.isOpaque = false
+    let v = NSHostingView(rootView: framed); w.contentView = v; w.isReleasedWhenClosed = false
     w.setContentSize(v.fittingSize); w.orderFrontRegardless(); RunLoop.main.run(until: Date().addingTimeInterval(wait))
-    let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!; v.cacheDisplay(in: v.bounds, to: rep)
-    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(folder)/\(name).png")); w.close()
+    let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", "-o", "-l\(w.windowNumber)", "\(folder)/\(name).png"]
+    try? p.run(); p.waitUntilExit(); w.close()
 }

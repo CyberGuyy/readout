@@ -4,7 +4,8 @@ import VoiceCore
 
 /// A sentence with the marker running through it.
 final class PreviewText: NSView {
-    static let sample = "The build is done and every check passes. Delete the old one?"
+    static let edge = 22.0, height = 98.0
+    static let sample = "The build is done and every check passes. Should I delete the old one, or keep it for now?"
     var style: MarkerStyle? { didSet { if style != oldValue { marker.clear() } } }
     private let storage: NSTextStorage, layout = NSLayoutManager(), box = NSTextContainer(), marker = MarkerLayer()
     private(set) var step = 0
@@ -13,15 +14,15 @@ final class PreviewText: NSView {
 
     init(_ style: MarkerStyle?) {
         self.style = style
-        let p = NSMutableParagraphStyle(); p.lineSpacing = 6
-        storage = NSTextStorage(string: Self.sample, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.white, .paragraphStyle: p])
+        let p = NSMutableParagraphStyle(); p.lineSpacing = 8
+        storage = NSTextStorage(string: Self.sample, attributes: [.font: NSFont.systemFont(ofSize: 18), .foregroundColor: NSColor.white, .paragraphStyle: p])
         var n = 0
         words = Match.words(Self.sample).map { w in defer { if ".?!".contains(w.text.last!) { n += 1 } }; return (NSRange(w.range, in: Self.sample), n) }
         super.init(frame: .zero)
         box.lineFragmentPadding = 0
         layout.addTextContainer(box); storage.addLayoutManager(layout)
         wantsLayer = true
-        layer?.addSublayer(marker); layer?.cornerRadius = 7; layer?.masksToBounds = true
+        layer?.addSublayer(marker); layer?.cornerRadius = 14; layer?.masksToBounds = true
     }
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }
@@ -39,16 +40,16 @@ final class PreviewText: NSView {
     }
     func mark(still: Bool) {
         guard let style else { return }
-        box.size = NSSize(width: max(50, bounds.width - 16), height: 500)
-        func rect(_ r: NSRange) -> CGRect { layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: r, actualCharacterRange: nil), in: box).offsetBy(dx: 8, dy: 8) }
+        box.size = NSSize(width: max(50, bounds.width - 2 * Self.edge), height: 500)
+        func rect(_ r: NSRange) -> CGRect { layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: r, actualCharacterRange: nil), in: box).offsetBy(dx: Self.edge, dy: Self.edge) }
         let mine = words.indices.filter { words[$0].sentence == words[step].sentence }
         // Line spacing is part of the measured height; the marker wants just the letters.
-        let rects = mine.map { i -> CGRect in var r = rect(words[i].range); r.size.height = 16; return r }
+        let rects = mine.map { i -> CGRect in var r = rect(words[i].range); r.size.height = 22; return r }
         marker.show(MarkerShape(words: rects, at: step - mine[0], window: bounds), style, still: still)
     }
     override func draw(_ dirty: NSRect) {
-        box.size = NSSize(width: max(50, bounds.width - 16), height: 500)
-        layout.drawGlyphs(forGlyphRange: layout.glyphRange(for: box), at: NSPoint(x: 8, y: 8))
+        box.size = NSSize(width: max(50, bounds.width - 2 * Self.edge), height: 500)
+        layout.drawGlyphs(forGlyphRange: layout.glyphRange(for: box), at: NSPoint(x: Self.edge, y: Self.edge))
     }
 }
 
@@ -58,27 +59,25 @@ struct MarkerPreview: NSViewRepresentable {
     func updateNSView(_ v: PreviewText, context: Context) { v.style = style }
 }
 
-/// One look, showing what it does. `nil` is not following along at all.
-struct LookTile: View {
+/// One look to pick. `nil` is not following along at all.
+struct LookButton: View {
     let style: MarkerStyle?, chosen: Bool
-    let choose: () -> Void
+    let choose: () -> Void, hover: (Bool) -> Void
     @State private var over = false
     var body: some View {
-        let name = style?.name ?? "Off", note = style?.note ?? "Only the voice, nothing marked"
+        let name = style?.name ?? "Off"
         Button(action: choose) {
-            VStack(alignment: .leading, spacing: 0) {
-                MarkerPreview(style: style).frame(height: 62).opacity(style == nil ? 0.6 : 1).allowsHitTesting(false).accessibilityHidden(true)
-                Text(name).font(.system(size: 14, weight: .semibold)).foregroundStyle(chosen ? Look.ink : .white)
-                    .padding(.horizontal, 9).padding(.vertical, 5).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(chosen ? AnyShapeStyle(Look.accent) : AnyShapeStyle(.white.opacity(0.05)))
-            }
-            .background(.white.opacity(over ? 0.1 : 0.05)).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(chosen ? Look.accent : .white.opacity(0.1), lineWidth: chosen ? 2 : 1))
-            .contentShape(Rectangle())
+            Text(name).font(.system(size: 14, weight: .semibold)).foregroundStyle(chosen ? Look.ink : .white)
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(chosen ? AnyShapeStyle(Look.accent) : AnyShapeStyle(.white.opacity(over ? 0.14 : 0.07))))
+                .contentShape(Rectangle())
         }
-        .buttonStyle(Press()).onHover { over = $0 }.help(note)
-        .accessibilityLabel("\(name). \(note)").accessibilityAddTraits(chosen ? .isSelected : [])
+        .buttonStyle(Press()).onHover { over = $0; hover($0) }
+        .accessibilityLabel("\(name). \(style.told)").accessibilityAddTraits(chosen ? .isSelected : [])
     }
+}
+extension MarkerStyle? {
+    var told: String { self?.note ?? "Only the voice, nothing marked" }
 }
 
 struct SettingsView: View {
@@ -87,6 +86,7 @@ struct SettingsView: View {
     @AppStorage("follow") private var follow = true
     @AppStorage("markerStyle") private var look = MarkerStyle.box.rawValue
     @State var tab = 0
+    @State private var peek: MarkerStyle??
     @State private var draft = ""
     @State private var checking = false
     @State private var hasGrok = Grok.key != nil
@@ -103,42 +103,57 @@ struct SettingsView: View {
         .onReceive(poll) { _ in trusted = AXIsProcessTrusted(); canSee = CGPreflightScreenCaptureAccess() }
     }
 
+    /// One big preview: of the look in use, or of the one under the pointer.
     private var followPage: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible())], spacing: 10) {
-            ForEach(MarkerStyle.allCases) { s in LookTile(style: s, chosen: follow && look == s.rawValue) { follow = true; look = s.rawValue } }
-            LookTile(style: nil, chosen: !follow) { follow = false }
-        }.padding(.horizontal, 20).padding(.bottom, 20)
+        let looks: [MarkerStyle?] = MarkerStyle.allCases + [nil], chosen = follow ? MarkerStyle(rawValue: look) : nil, shown = peek ?? chosen
+        return VStack(spacing: 14) {
+            VStack(spacing: 12) {
+                MarkerPreview(style: shown).frame(height: PreviewText.height).background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.black.opacity(0.28))).accessibilityHidden(true)
+                Text(shown.told).font(.system(size: 14))
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                ForEach(looks, id: \.self) { s in
+                    LookButton(style: s, chosen: s == chosen) { follow = s != nil; if let s { look = s.rawValue } } hover: { on in if on { peek = .some(s) } else if peek == .some(s) { peek = nil } }
+                }
+            }
+        }.padding(.horizontal, 24).padding(.bottom, 24)
     }
 
     private var generalPage: some View {
-        VStack(spacing: 16) {
-            Line("Read or pause", "Select text first to read only that.") { ShortcutButton(changed: shortcutChanged) }
-            LoginLine()
-            permission("Accessibility", trusted, "Lets Readout see the text in your apps.") {
-                _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+        VStack(spacing: 14) {
+            Card {
+                Line("Read or pause", "Select text first to read only that.") { ShortcutButton(changed: shortcutChanged) }
+                LoginLine()
             }
-            permission("Screen Recording", canSee, "Only for apps that hide their text.") {
-                CGRequestScreenCaptureAccess()
-                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+            Card {
+                permission("Accessibility", trusted, "Lets Readout see the text in your apps.") {
+                    _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+                }
+                permission("Screen Recording", canSee, "Only for apps that hide their text.") {
+                    CGRequestScreenCaptureAccess()
+                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+                }
             }
-            if hasGrok {
-                Line("Grok voices") { PlainButton("Remove key") { Grok.save(nil); hasGrok = false; Task { await reader.loadVoices() } } }
-            } else {
-                Line("Grok voices", problem) {
-                    HStack(spacing: 8) {
-                        SecureField("", text: $draft, prompt: Text("xAI key")).textFieldStyle(.plain).font(.system(size: 13)).labelsHidden().onSubmit(save)
-                            .padding(.horizontal, 10).padding(.vertical, 6).frame(width: 150).background(Capsule().fill(.white.opacity(0.08)))
-                        if draft.trimmed.isEmpty { PlainButton("Get one") { NSWorkspace.shared.open(URL(string: "https://console.x.ai/team/default/api-keys")!) } }
-                        else { PlainButton(checking ? "Checking" : "Save", on: true, action: save).disabled(checking) }
+            Card {
+                if hasGrok {
+                    Line("Grok voices") { PlainButton("Remove key") { Grok.save(nil); hasGrok = false; Task { await reader.loadVoices() } } }
+                } else {
+                    Line("Grok voices", problem) {
+                        HStack(spacing: 8) {
+                            SecureField("", text: $draft, prompt: Text("xAI key").foregroundStyle(.white.opacity(0.7))).textFieldStyle(.plain).font(.system(size: 13)).labelsHidden().onSubmit(save)
+                                .padding(.horizontal, 12).padding(.vertical, 6).frame(width: 160).background(Capsule().fill(.black.opacity(0.28)))
+                            if draft.trimmed.isEmpty { PlainButton("Get one") { NSWorkspace.shared.open(URL(string: "https://console.x.ai/team/default/api-keys")!) } }
+                            else { PlainButton(checking ? "Checking" : "Save", on: true, action: save).disabled(checking) }
+                        }
                     }
                 }
             }
-        }.padding(.horizontal, 20).padding(.bottom, 24)
+        }.padding(.horizontal, 24).padding(.bottom, 24)
     }
 
     private func permission(_ name: String, _ ok: Bool, _ why: String, _ ask: @escaping () -> Void) -> some View {
         Line(name, why) {
-            if ok { Image(systemName: "checkmark.circle.fill").font(.system(size: 20)).foregroundStyle(Look.ink, Look.accent).accessibilityLabel("On") } else { PlainButton("Turn on", on: true, action: ask) }
+            if ok { Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)).foregroundStyle(Look.accent).padding(.trailing, 4).accessibilityLabel("On") } else { PlainButton("Turn on", on: true, action: ask) }
         }
     }
 

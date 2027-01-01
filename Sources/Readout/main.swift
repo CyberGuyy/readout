@@ -5,8 +5,8 @@ import Combine
 import SwiftUI
 import VoiceCore
 
-Look.accent = Color(red: 1, green: 0.82, blue: 0.24)     // a highlighter pen
-Look.ink = Color(red: 0.098, green: 0.086, blue: 0.062)
+Look.accent = Color(red: 0.55, green: 0.86, blue: 0.78)   // sea glass
+Look.ink = Color(red: 0.05, green: 0.06, blue: 0.07)
 
 @MainActor final class App: NSObject, NSApplicationDelegate {
     let reader = Reader(lingers: true, speed: 1.5), follower = Follower(), source = Source()
@@ -38,7 +38,6 @@ Look.ink = Color(red: 0.098, green: 0.086, blue: 0.062)
         // Published values arrive just before they change, so look a moment later.
         reader.$state.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] _ in self?.refresh() }.store(in: &watch)
         reader.$notice.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] _ in self?.panel.fit() }.store(in: &watch)
-        reader.$word.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.drawIcon() }.store(in: &watch)
         reader.heard = { [weak self] in self?.follow() }
         Hotkey.shared.action = { [weak self] in self?.trigger() }
         Hotkey.shared.register(Shortcut.current)
@@ -110,7 +109,7 @@ Look.ink = Color(red: 0.098, green: 0.086, blue: 0.062)
 
     private func drawIcon() {
         let on = reader.trying == nil && [.playing, .paused, .looking].contains(reader.state)
-        item.button?.image = Glyph.menuBar(step: on ? reader.word : 1, lit: on, faint: reader.state == .paused)
+        item.button?.image = Glyph.menuBar(lit: on, faint: reader.state == .paused)
     }
 
     private func refresh() {

@@ -10,7 +10,7 @@ enum MarkerStyle: String, CaseIterable, Identifiable {
     var note: String {
         switch self {
         case .box: "A soft box on each word"
-        case .underline: "A line glides under each word"
+        case .underline: "A line under each word"
         case .highlighter: "Fills the sentence in as it's read"
         case .sentence: "Whole sentence tinted, word brighter"
         case .spotlight: "Everything else goes dim"
@@ -48,13 +48,11 @@ final class MarkerLayer: CALayer {
         for l in [dim, wide, word] { l.opacity = 0 }
     }
 
-    /// `still` skips the gliding, for people who prefer less motion and for taking pictures.
+    /// The mark steps from word to word and never slides. `still` skips the fades too.
     func show(_ s: MarkerShape, _ style: MarkerStyle, still: Bool = false) {
         guard s.words.indices.contains(s.at) else { clear(); return }
         if let last, last.shape == s, last.style == style { return }
-        let now = s.words[s.at], before = last.flatMap { $0.style == style ? $0.shape.words[$0.shape.at] : nil }
-        // Glide along a line, but jump to a new one: sweeping back across the text is distracting.
-        let glide = !still && before.map { abs($0.midY - now.midY) < now.height * 0.4 } ?? false
+        let now = s.words[s.at]
         last = (s, style)
 
         let color = NSColor(Look.accent), strength: Float = s.paused ? 0.45 : 1
@@ -63,16 +61,9 @@ final class MarkerLayer: CALayer {
             for r in rects where r.width > 0 && r.height > 0 { let k = min(radius, r.width / 2, r.height / 2); p.addRoundedRect(in: r, cornerWidth: k, cornerHeight: k) }
             return p
         }
-        func set(_ l: CAShapeLayer, _ path: CGPath?, _ fill: NSColor, moving: Bool) {
+        func set(_ l: CAShapeLayer, _ path: CGPath?, _ fill: NSColor) {
             CATransaction.begin(); CATransaction.setDisableActions(true)
-            if let path {
-                if moving, l.opacity > 0, let from = l.presentation()?.path ?? l.path {
-                    let a = CABasicAnimation(keyPath: "path")
-                    a.fromValue = from; a.toValue = path; a.duration = 0.13; a.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                    l.add(a, forKey: "path")
-                } else { l.removeAnimation(forKey: "path") }
-                l.path = path; l.fillColor = fill.cgColor
-            }
+            if let path { l.path = path; l.fillColor = fill.cgColor }
             CATransaction.commit()
             CATransaction.begin(); CATransaction.setAnimationDuration(still ? 0 : 0.18); CATransaction.setDisableActions(still)
             l.opacity = path == nil ? 0 : strength
@@ -81,35 +72,35 @@ final class MarkerLayer: CALayer {
 
         guard s.exact else {   // only the paragraph is known, so every look becomes a frame around it
             let r = now.insetBy(dx: -8, dy: -6)
-            set(dim, style == .spotlight ? hole([r], s.window) : nil, .black.withAlphaComponent(0.55), moving: false)
-            set(wide, style == .spotlight ? nil : rounded([r], 10), color.withAlphaComponent(0.13), moving: false)
-            set(word, nil, color, moving: false)
+            set(dim, style == .spotlight ? hole([r], s.window) : nil, .black.withAlphaComponent(0.55))
+            set(wide, style == .spotlight ? nil : rounded([r], 10), color.withAlphaComponent(0.13))
+            set(word, nil, color)
             return
         }
         let bar = CGRect(x: now.minX, y: now.maxY + 1, width: now.width, height: 3)   // y grows downward here
         let soft = now.insetBy(dx: -2, dy: -2)
         switch style {
         case .box:
-            set(dim, nil, .black, moving: false); set(wide, nil, color, moving: false)
-            set(word, rounded([soft], 5), color.withAlphaComponent(0.38), moving: glide)
+            set(dim, nil, .black); set(wide, nil, color)
+            set(word, rounded([soft], 5), color.withAlphaComponent(0.38))
         case .underline:
-            set(dim, nil, .black, moving: false); set(wide, nil, color, moving: false)
-            set(word, rounded([bar], 1.5), color, moving: glide)
+            set(dim, nil, .black); set(wide, nil, color)
+            set(word, rounded([bar], 1.5), color)
         case .highlighter:
-            set(dim, nil, .black, moving: false); set(word, nil, color, moving: false)
-            set(wide, rounded(Self.lines(Array(s.words[0...s.at])).map { $0.insetBy(dx: -2, dy: -2) }, 4), color.withAlphaComponent(0.34), moving: glide)
+            set(dim, nil, .black); set(word, nil, color)
+            set(wide, rounded(Self.lines(Array(s.words[0...s.at])).map { $0.insetBy(dx: -2, dy: -2) }, 4), color.withAlphaComponent(0.34))
         case .sentence:
-            set(dim, nil, .black, moving: false)
-            set(wide, rounded(Self.lines(s.words).map { $0.insetBy(dx: -4, dy: -3) }, 6), color.withAlphaComponent(0.14), moving: false)
-            set(word, rounded([soft], 5), color.withAlphaComponent(0.36), moving: glide)
+            set(dim, nil, .black)
+            set(wide, rounded(Self.lines(s.words).map { $0.insetBy(dx: -4, dy: -3) }, 6), color.withAlphaComponent(0.14))
+            set(word, rounded([soft], 5), color.withAlphaComponent(0.36))
         case .spotlight:
             // Tall enough for wrapped lines to join up, narrow enough to leave the next sentence dim.
             let lit = Self.lines(s.words).map { $0.insetBy(dx: -4, dy: -$0.height * 0.3) }
             let path = hole(lit, s.window)
             if !still, dim.opacity > 0, dim.path != path { let fade = CATransition(); fade.type = .fade; fade.duration = 0.2; dim.add(fade, forKey: "fade") }
-            set(dim, path, .black.withAlphaComponent(0.55), moving: false)
-            set(wide, nil, color, moving: false)
-            set(word, rounded([bar], 1.5), color, moving: glide)
+            set(dim, path, .black.withAlphaComponent(0.55))
+            set(wide, nil, color)
+            set(word, rounded([bar], 1.5), color)
         }
     }
 
