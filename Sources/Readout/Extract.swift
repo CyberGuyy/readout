@@ -13,17 +13,18 @@ struct Block: Equatable {
     static func == (a: Block, b: Block) -> Bool { a.kind == b.kind && a.text == b.text }
 }
 
+/// Some text on screen, or with no text, a whole thing such as a picture.
 struct Piece { let element: AXUIElement; let text: String }
 
 final class Node {
-    var role = "", subrole = "", value = "", title = "", desc = ""
+    var role = "", subrole = "", value = "", title = "", desc = "", kind = ""   // kind: what the app calls it, such as "figure"
     var frame = CGRect.zero
     var children: [Node] = []
     var element: AXUIElement?
     var unread = false   // a long list that was skipped, see AX.tree
-    init(role: String, subrole: String = "", value: String = "", title: String = "", desc: String = "",
+    init(role: String, subrole: String = "", value: String = "", title: String = "", desc: String = "", kind: String = "",
          frame: CGRect = CGRect(x: 0, y: 0, width: 600, height: 20), children: [Node] = []) {
-        self.role = role; self.subrole = subrole; self.value = value; self.title = title; self.desc = desc
+        self.role = role; self.subrole = subrole; self.value = value; self.title = title; self.desc = desc; self.kind = kind
         self.frame = frame; self.children = children
     }
 }
@@ -54,7 +55,7 @@ enum AX {
     }
 
     private static let names = ["AXRole", "AXSubrole", "AXValue", "AXTitle", "AXDescription",
-                                "AXPosition", "AXSize", "AXChildren"] as CFArray
+                                "AXPosition", "AXSize", "AXChildren", "AXRoleDescription"] as CFArray
 
     private static let lists: Set<String> = ["AXTable", "AXOutline", "AXList"]
 
@@ -74,12 +75,13 @@ enum AX {
             let n = Node(role: ""); n.element = e; n.frame = .zero
             var raw: CFArray?
             guard AXUIElementCopyMultipleAttributeValues(e, names, [], &raw) == .success,
-                  let v = raw as? [AnyObject], v.count == 8 else { return n }
+                  let v = raw as? [AnyObject], v.count == 9 else { return n }
             n.role = v[0] as? String ?? ""
             n.subrole = v[1] as? String ?? ""
             n.value = v[2] as? String ?? ""
             n.title = v[3] as? String ?? ""
             n.desc = v[4] as? String ?? ""
+            n.kind = v[8] as? String ?? ""
             var p = CGPoint.zero, s = CGSize.zero
             if CFGetTypeID(v[5]) == AXValueGetTypeID() { AXValueGetValue(v[5] as! AXValue, .cgPoint, &p) }
             if CFGetTypeID(v[6]) == AXValueGetTypeID() { AXValueGetValue(v[6] as! AXValue, .cgSize, &s) }
@@ -154,6 +156,22 @@ enum Pick {
         return n.children.flatMap(pieces)
     }
 
+    /// What to call a picture, if this is one: its caption, or the description it came with. Nil for icons and everything else.
+    /// Width decides, since a picture that's scrolled away is reported as one point high.
+    static func picture(_ n: Node) -> String? {
+        func named(_ s: String) -> String { s.range(of: #"^\S+\.\w{2,5}$|^(image|img|photo|picture|screenshot)?[\s\d_\-]*$"#, options: [.regularExpression, .caseInsensitive]) == nil ? s.trimmed : "" }
+        if n.role == "AXImage" || n.kind == "graphic" {
+            let name = named(n.desc.isEmpty ? n.title : n.desc)
+            return n.frame.width >= (name.isEmpty ? 200 : 90) ? name : nil
+        }
+        if n.role == "AXButton" { return first(n) { $0.role == "AXImage" && $0.frame.width >= 90 }.flatMap(picture) }
+        // A table or code with a caption is there to be read.
+        guard n.kind == "figure", n.frame.width >= 90, first(n, where: { $0.role == "AXTable" || $0.subrole == "AXCodeStyleGroup" }) == nil else { return nil }
+        func words(_ n: Node) -> Bool { isInline(n) || (n.role == "AXGroup" && !n.children.isEmpty && n.children.allSatisfy(isInline)) }
+        let caption = n.children.count < 2 ? nil : [n.children.last!, n.children[0]].first(where: words)
+        return caption.map { rawText($0).trimmed } ?? first(n) { $0 !== n && $0.role == "AXImage" }.flatMap(picture) ?? ""
+    }
+
     private static func isInline(_ n: Node) -> Bool {
         if n.role == "AXStaticText" || n.role == "AXListMarker" { return true }
         if n.role == "AXLink" || n.subrole.hasSuffix("StyleGroup") { return n.children.allSatisfy(isInline) }
@@ -168,6 +186,7 @@ enum Pick {
             if !t.isEmpty { out.append((Block(kind: kind, text: t, pieces: from.flatMap(pieces)), frame)) }
         }
         func walk(_ n: Node, _ inItem: Bool) {
+            if let p = picture(n) { out.append((Block(kind: .picture, text: p, pieces: n.element.map { [Piece(element: $0, text: "")] } ?? []), n.frame)); return }
             if chrome.contains(n.subrole) || controls.contains(n.role) || neverDescend.contains(n.role) { return }
             if isToolCalls(n) { return }
             if n.role == "AXHeading" {
@@ -180,7 +199,9 @@ enum Pick {
 
             var run = "", marker = false, codeOnly = true, frame = CGRect.null, lastLine = CGRect.null, from: [Node] = []
             func flush() {
-                let kind: Kind = !run.trimmed.isEmpty && codeOnly ? .code : (marker || inItem ? .item : .text)
+                // A line that's all bold is a heading, whatever the app calls it.
+                let bold = !marker && !inItem && run.trimmed.count <= 80 && !".!?".contains(run.trimmed.last ?? ".") && from.allSatisfy { $0.subrole == "AXStrongStyleGroup" || rawText($0).trimmed.isEmpty }
+                let kind: Kind = !run.trimmed.isEmpty && codeOnly ? .code : bold ? .heading : (marker || inItem ? .item : .text)
                 if !frame.isNull { add(kind, run, frame, from) }
                 run = ""; marker = false; codeOnly = true; frame = .null; from = []
             }
@@ -217,11 +238,16 @@ enum Pick {
             guard let head = rows.first?.0, rows.count > 1 else {
                 rows.forEach { add(.item, $0.0.joined(separator: ", "), $0.1, [$0.2]) }; return
             }
+            // With a name over the first column, the top row says what the table is. Without one, it only makes sense beside the values.
+            let named = !head[0].isEmpty
+            if named { add(.heading, head.filter { !$0.isEmpty }.joined(separator: ", "), rows[0].1, [rows[0].2]) }
             for (cells, frame, row) in rows.dropFirst() {
                 var line = cells[0]
-                if cells.count == 2 { line += ": " + cells[1] } else {
-                    line += ". " + cells.indices.dropFirst().filter { !cells[$0].isEmpty }
-                        .map { (($0 < head.count && !head[$0].isEmpty) ? head[$0] + ": " : "") + cells[$0] }.joined(separator: ". ")
+                if cells.count == 2, named || head.count < 2 || head[1].isEmpty { line += ": " + cells[1] } else {
+                    let rest = cells.indices.dropFirst().filter { !cells[$0].isEmpty }
+                    // "Start: Before, 1.5 s; Now, 0.3 s." is one thought. Cells with more than a few words in them can't be.
+                    let flat = !rest.contains { (cells[$0] + ($0 < head.count ? head[$0] : "")).count > 50 || cells[$0].range(of: #"[.,!?;](\s|$)"#, options: .regularExpression) != nil } && cells[0].last.map { !".!?:".contains($0) } ?? false
+                    line += (flat ? ": " : ". ") + rest.map { (($0 < head.count && !head[$0].isEmpty) ? head[$0] + (flat ? ", " : ": ") : "") + cells[$0] }.joined(separator: flat ? "; " : ". ").replacingOccurrences(of: #"([.!?])\.(?= )"#, with: "$1", options: .regularExpression)
                 }
                 add(.item, line, frame, [row])
             }
@@ -235,20 +261,23 @@ enum Pick {
     /// Chat apps label each message with a screen-reader-only heading ("You", "T3 Code", "ChatGPT said:").
     /// Nil when this isn't a chat; empty when it is one with no finished reply to read.
     static func conversation(_ root: Node) -> [Block]? {
-        struct Marker { let node: Node; let path: [Node]; let name: String; var finished = false }
-        var markers: [Marker] = [], labelled = false
+        struct Marker { let node: Node; let path: [Node]; let name: String; var finished = false, pages: [Node] = [] }
+        var markers: [Marker] = [], labelled = false, pages: [Node] = []
         func find(_ n: Node, _ path: [Node]) {
             if n.desc == "Conversation" { labelled = true }
+            // A page the agent made for this reply (charts, drawings). T3 Code shows it in the chat, above the reply.
+            if n.role == "AXWebArea", labelled, path.contains(where: { $0.desc == "Conversation" }) { pages.append(n); return }
             if n.role == "AXHeading" {
                 // Some apps put the start of the message in the label too: "Claude responded: Here's the…"
                 let text = rawText(n).trimmed.lowercased(), said = text.range(of: #"\s+(said|responded)\b"#, options: .regularExpression)
                 let name = said.map { String(text[..<$0.lowerBound]) } ?? text.replacingOccurrences(of: #":$"#, with: "", options: .regularExpression)
                 if !name.isEmpty, n.frame.width <= 4 || (said != nil && (name == "you" || agents.contains(name))) {
                     markers.append(Marker(node: n, path: path, name: name))
+                    if name == "you" { pages = [] }
                 }
                 return
             }
-            if n.role == "AXButton", replyActions.contains(n.desc), !markers.isEmpty { markers[markers.count - 1].finished = true }
+            if n.role == "AXButton", replyActions.contains(n.desc), !markers.isEmpty, !markers[markers.count - 1].finished { markers[markers.count - 1].finished = true; markers[markers.count - 1].pages = pages; pages = [] }
             for c in n.children { find(c, path + [n]) }
         }
         find(root, [])
@@ -270,6 +299,7 @@ enum Pick {
                 if !body.isEmpty { break }
             }
             if body.isEmpty { continue }
+            body = m.pages.flatMap(blocks) + body
             // Off-screen parts are reported one point high or less, so this measures only what can be seen.
             let shown = body.reduce(CGFloat(0)) { $0 + ($1.frame.width > 4 && $1.frame.height > 4 ? $1.frame.height : 0) }
             replies.append((body.map(\.block), shown, i))

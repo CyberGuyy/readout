@@ -39,6 +39,8 @@ To read from a different word, hold **Option** while Readout is active and click
 
 Readout marks each word in the original window if the app tells it where they are. Some apps only give it the paragraph. Selections and text recognised from pictures are read without a marker. Change the marker or turn it off in **Settings → Follow along**.
 
+Readout says what the layout shows. “2. Margin” becomes “Number two: Margin”, a list of short items becomes one sentence, and table cells are read with their column names. Pictures are announced as “Image 1” with their caption, and the marker goes round the picture. In T3 Code it also reads a page the agent made for the reply.
+
 Readout reads up to 20,000 characters at a time. It shortens links and file paths and announces long code blocks without reading them line by line.
 
 ## Dive Radio
@@ -65,7 +67,7 @@ Right-click either menu bar icon and open **Settings → Voice**. Dive Radio sta
 | **ElevenLabs** | ElevenLabs gets each passage plus up to 300 characters from each neighbouring passage for context. |
 | **Grok** | xAI gets each passage without the extra context. |
 
-Online voices can cost credits, even for previews. Requests include your API key, voice choice and speed. Both apps prepare up to three passages ahead, so you can be charged for words you never hear.
+Online voices can cost credits, even for previews. Requests include your API key, voice choice and speed. Text goes in passages of up to 600 characters, because a voice only keeps its tone within one. Both apps prepare the next passage or two ahead, so you can be charged for words you never hear.
 
 Dive Radio reads notes aloud by default. It also announces the file name and line count when you finish a file. An online voice receives those words too. Saving a file doesn’t send its contents to the voice provider.
 
@@ -111,6 +113,8 @@ assets/             Player screenshot, app icons and icon drawing code
 ./build.sh test radio      # Dive Radio only
 OFFLINE=1 ./build.sh test  # simulate ElevenLabs speech
 ```
+
+To hear what Readout would say for a piece of Markdown, build the checks and run `.build/checks/debug/Readout --record reply.md sound.wav`. It uses ElevenLabs credits unless you set `VOICE=kokoro`.
 
 Checks leave the installed apps alone. They skip the full Readout app check unless it has Accessibility access and T3 Code is open on a conversation with nothing selected.
 

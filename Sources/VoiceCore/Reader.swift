@@ -9,20 +9,47 @@ import SwiftUI
     var fellBack: String?
     var wanted = false          // someone is waiting for this one, rather than it being fetched ahead
     var done = false, problem: Error?, filling: Task<Void, Never>?
-    init(speed: Double) { self.speed = speed }
+    let first: Int              // the word it starts at, when that isn't the start of the passage
+    private var quiet: [AVAudioPCMBuffer] = []
+    init(speed: Double, first: Int = 0) { self.speed = speed; self.first = first }
+    /// Voices end each clip with up to 0.7 seconds of nothing, which on top of the pause after it sounds like they've
+    /// lost their place. So silence is held back until there's sound after it, and dropped if there never is.
+    func add(_ b: AVAudioPCMBuffer) {
+        let s = b.floatChannelData![0], n = Int(b.frameLength)
+        // By the loudness of each 10 ms, since some end on a tick too faint to hear.
+        func silent(_ from: Int, _ to: Int) -> Bool { (from..<to).reduce(Float(0)) { $0 + s[$1] * s[$1] } < Float(to - from) * 0.002 * 0.002 }
+        var end = n; while end > 0, silent(max(0, end - 240), end) { end = max(0, end - 240) }
+        guard end > 0 else { quiet.append(b); return }
+        parts += quiet; quiet = []
+        end = min(n, end + 720)   // 30 ms for the last sound to fade
+        if let a = b.part(0, end) { parts.append(a) }
+        if let z = b.part(end, n) { quiet = [z] }
+    }
+    func close(_ pause: AVAudioPCMBuffer) { quiet = []; parts.append(pause); done = true }
     var length: Double { parts.reduce(0) { $0 + Double($1.frameLength) } / 24_000 }
+    var made: Double { length + quiet.reduce(0) { $0 + Double($1.frameLength) } / 24_000 }   // with the silence held back
     var settled: Bool { done || problem != nil }
     /// Half a second in hand covers the gaps between pieces arriving.
     func ready(at speed: Double, word: Int) -> Bool {
         if done { return true }
-        guard word > 0 else { return length * self.speed / speed >= 0.5 }
+        guard word > first else { return length * self.speed / speed >= 0.5 }
         return begins(word).map { (length - $0) * self.speed / speed >= 0.5 } ?? false
     }
     /// How many seconds in a word starts, a touch early so its first sound isn't cut. Nil until that's known.
     func begins(_ word: Int) -> Double? {
-        guard word > 0 else { return 0 }
+        guard word > first else { return 0 }
         guard let t = times, t.indices.contains(word), t[word].isFinite else { return done ? 0 : nil }
         return max(0, t[word] - 0.04)
+    }
+}
+
+extension AVAudioPCMBuffer {
+    func part(_ from: Int, _ to: Int) -> AVAudioPCMBuffer? {
+        if from == 0, to == Int(frameLength) { return self }
+        guard to > from, let c = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(to - from)) else { return nil }
+        c.frameLength = AVAudioFrameCount(to - from)
+        c.floatChannelData![0].update(from: floatChannelData![0] + from, count: to - from)
+        return c
     }
 }
 
@@ -63,6 +90,7 @@ import SwiftUI
     private var warmed = false, lineOpened = Date.distantPast, rest: DispatchWorkItem?
     private let engine = AVAudioEngine(), node = AVAudioPlayerNode(), stretch = AVAudioUnitTimePitch()
     private static let speedRange = 0.7...2.5
+    package var ears: AVAudioNode { stretch }   // what's heard, for the checks
 
     /// `lingers`: stay on "finished" at the end, with everything still there to replay, instead of clearing.
     /// `borrowing`: settings to start from until some are chosen here.
@@ -154,9 +182,11 @@ import SwiftUI
     package func jump(to i: Int, word: Int = 0) { if queue.indices.contains(i) { play(from: i, word: word) } }
     package func skip(_ by: Int) {
         guard !queue.isEmpty else { return }
-        // Like any player: the first press goes back to the start of this bit, the next to the one before.
-        let to = by < 0 && state != .finished && word > 5 ? index : index + by
-        if to >= queue.count { finish() } else { play(from: max(0, to)) }
+        // Like any player: the first press goes back to the start of this line, the next to the one before.
+        let all = queue.enumerated().flatMap { i, p in p.stops.map { (index: i, word: $0) } }
+        let here = state == .finished ? all.count : all.lastIndex { ($0.index, $0.word) <= (index, word) } ?? 0
+        let to = by < 0 && state != .finished && word > all[here].word + 5 ? here : here + by
+        if to >= all.count { finish() } else { let s = all[max(0, to)]; play(from: s.index, word: s.word) }
     }
     package func stop() { clear(); state = .idle }
     package func look() { clear(); state = .looking }
@@ -186,8 +216,10 @@ import SwiftUI
             while let self, !Task.isCancelled, at < self.queue.count {   // the queue can grow while this runs
                 let from = at == i ? first : 0
                 self.index = at; self.word = from
-                let clip = self.fetch(at); clip.wanted = true
-                for ahead in 1...3 where at + ahead < self.queue.count { _ = self.fetch(at + ahead) }
+                let clip = self.fetch(at, from: from); clip.wanted = true
+                // Enough ahead to never be waited for, and no more: a paid voice charges for all of it, heard or not.
+                var ahead = at + 1, ready = 0
+                while ahead < self.queue.count, ahead <= at + 3, ready < Script.usual / 2 { _ = self.fetch(ahead); ready += self.queue[ahead].text.count; ahead += 1 }
                 do {
                     while !clip.ready(at: self.speed, word: from) {
                         if let p = clip.problem { throw p }
@@ -212,16 +244,15 @@ import SwiftUI
         applySpeed()
         node.stop()   // restarts the player's clock, which the word marker reads
         queued = 0; gap = 0; opening = seconds
-        tick()
+        tick(from: max(word, clip.first))   // over Bluetooth the marker would otherwise step back a word or two first
         var next = 0, skip = Int(seconds * 24_000), begun = false
         /// What's left of a piece once the part before the first word is taken off.
         func rest(_ b: AVAudioPCMBuffer, last: Bool = false) -> AVAudioPCMBuffer? {
             let n = Int(b.frameLength), off = last ? min(skip, n - 1) : skip
             if off <= 0 { return b }
             skip -= min(off, n)
-            guard off < n, let c = AVAudioPCMBuffer(pcmFormat: b.format, frameCapacity: AVAudioFrameCount(n - off)) else { return last ? b : nil }
-            c.frameLength = AVAudioFrameCount(n - off)
-            c.floatChannelData![0].update(from: b.floatChannelData![0] + off, count: n - off)
+            guard off < n, let c = b.part(off, n) else { return last ? b : nil }
+            for i in 0..<min(120, Int(c.frameLength)) { c.floatChannelData![0][i] *= Float(i) / 120 }   // starting mid-sentence would click
             return c
         }
         func go() { if !begun, state == .playing { begun = true; node.play() } }
@@ -248,19 +279,26 @@ import SwiftUI
     }
     private var clock: Double? { node.lastRenderTime.flatMap { node.playerTime(forNodeTime: $0) }.map { Double($0.sampleTime) } }
 
-    private func fetch(_ i: Int) -> Clip {
-        if let c = cache[i] { return c }
+    /// `from`: the word that's wanted. A clip that hasn't got that far is made again from the start of its sentence,
+    /// so pointing at a word late in a long passage doesn't mean waiting for everything before it.
+    private func fetch(_ i: Int, from word: Int = 0) -> Clip {
+        if let c = cache[i] {
+            let reached = c.done ? Int.max : c.times.map { $0.firstIndex(of: .infinity) ?? $0.count } ?? c.first
+            if word >= c.first, word - 25 < reached { return c }
+            c.filling?.cancel(); cache[i] = nil
+        }
+        var first = 0
+        if word > 25 { for s in Script.sentences(queue[i].text) { let n = Match.words(s).count; if first + n > word { break }; first += n } }
         let p = queue[i], v = trying ?? voice, range = v.speeds, want = min(max(speed, range.lowerBound), range.upperBound)
         let before = i > 0 ? queue[i - 1].text : nil, after = i + 1 < queue.count ? queue[i + 1].text : nil
-        let clip = Clip(speed: want), earlier = cache[i - 1]
+        let clip = Clip(speed: want, first: first), earlier = cache[i - 1]
         cache[i] = clip
         clip.filling = Task {
             do {
                 // This Mac makes one clip at a time, so clips fetched ahead mustn't slow down the one being waited for.
                 if v.engine == .kokoro { while !clip.wanted, let e = earlier, !e.settled { try await Task.sleep(for: .milliseconds(20)) } }
                 try await self.fill(clip, p.text, v, before, after)
-                clip.parts.append(self.silence(p.pause, clip.speed))
-                clip.done = true
+                clip.close(self.silence(p.pause, clip.speed))
             } catch { clip.problem = error }
         }
         return clip
@@ -268,13 +306,15 @@ import SwiftUI
 
     /// Makes the clip in the voice asked for, or failing that in one that works.
     private func fill(_ clip: Clip, _ text: String, _ v: Voice, _ before: String?, _ after: String?) async throws {
-        do { try await render(text, v, into: clip, before, after) } catch {
+        let words = Match.words(text), first = clip.first, skipped = Array(repeating: 0.0, count: first)
+        func from(_ n: Int) -> String { n < words.count ? String(text[words[n].range.lowerBound...]) : "" }
+        let sofar = first > 0 ? text[..<words[first].range.lowerBound] : ""
+        do { try await render(from(first), v, into: clip, (before.map { $0 + "\n" } ?? "") + sofar, after, after: skipped) } catch {
             try Task.checkCancellation()
             var why = error is VoiceError ? error.localizedDescription : "\(v.engine.name) couldn't be reached"
             // If it broke off halfway, carry on from the word it was in.
-            let words = Match.words(text).map(\.text), here = clip.times.map { $0.firstIndex(of: .infinity) ?? words.count } ?? 0
-            let from = max(0, here - 1)
-            let known = Array((clip.times ?? []).prefix(from)), rest = from == 0 ? text : words[from...].joined(separator: " ")
+            let here = clip.times.map { $0.firstIndex(of: .infinity) ?? words.count } ?? first, at = max(first, here - 1)
+            let known = at == first ? skipped : Array((clip.times ?? []).prefix(at)), rest = from(at)
             func tell(_ s: String) { clip.fellBack = s; if playing === clip { notice = s } }
             if v.engine != .kokoro, v.engine != .mac {
                 do {
@@ -299,31 +339,33 @@ import SwiftUI
 
     /// Adds the sound of `written` to the clip as it's made. `known`: the times of the words already there.
     private func render(_ written: String, _ v: Voice, into clip: Clip, _ before: String? = nil, _ next: String? = nil, after known: [Double] = []) async throws {
-        let text = Pronounce.text(written), count = Match.words(text).count, start = clip.length
+        let text = Pronounce.text(written), count = Match.words(text).count, start = clip.made
         func carried(_ t: [Double]) -> [Double]? { Timing.carry(written, text, t).map { known + $0.map { $0 + start } } }
         var all: [Double]?
         func got(_ p: Snippet) {
-            clip.parts.append(p.buffer); elevenCredits += p.credits
+            clip.add(p.buffer); elevenCredits += p.credits
             all = p.words
             clip.times = p.words.flatMap { carried($0 + Array(repeating: .infinity, count: max(0, count - $0.count))) }
         }
         if usageMonth != Self.month { usageMonth = Self.month; grokCharacters = 0; elevenCredits = 0 }
         switch v.engine {
-        case .kokoro where clip.wanted: try await Kokoro.shared.stream(text, voice: v.key, speed: clip.speed, got: got)
-        case .kokoro: let r = try await Kokoro.shared.speak(text, voice: v.key, speed: clip.speed); got(Snippet(buffer: r.buffer, words: r.times))
+        case .kokoro: try await Kokoro.shared.stream(text, voice: v.key, speed: clip.speed, got: got)
         case .mac: got(Snippet(buffer: try await MacVoice.speak(text), words: nil))
         case .eleven:
-            try await Eleven.stream(text, voice: v.key, turbo: v.turbo, speed: clip.speed, before: before.map(Pronounce.text), after: next.map(Pronounce.text), got: got)
+            let before = before.flatMap { $0.isEmpty ? nil : Pronounce.text(String($0.suffix(400))) }
+            try await Eleven.stream(text, voice: v.key, turbo: v.turbo, speed: clip.speed, before: before, after: next.map { Pronounce.text(String($0.prefix(400))) }, got: got)
         case .grok:
-            got(Snippet(buffer: try await Grok.speak(text, voice: v.key, speed: clip.speed), words: nil))
-            grokCharacters += text.count
+            for part in Kokoro.parts(text) {   // it sends nothing until it has made everything, so the opening goes first
+                got(Snippet(buffer: try await Grok.speak(part, voice: v.key, speed: clip.speed), words: nil))
+                grokCharacters += part.count
+            }
         }
         try Task.checkCancellation()
-        if all?.count != count { clip.times = carried(Timing.guess(text, clip.length - start)) }
+        if all?.count != count { clip.times = carried(Timing.guess(text, max(0.1, clip.length - start))) }
     }
 
     /// Works out which word is being heard.
-    private func tick() {
+    private func tick(from: Int) {
         ticker?.invalidate()
         guard let clip = playing, index < queue.count else { return }
         let text = queue[index].text
@@ -335,7 +377,7 @@ import SwiftUI
                     let heard = self.opening + min(t - self.gap, self.queued) / 24_000 - (late - 0.04) * self.speed / clip.speed
                     // Until the times are known, go by how long this much text usually takes.
                     let starts = clip.times ?? Timing.guess(text, clip.done ? clip.length : max(clip.length, Double(text.count) / 15 / clip.speed))
-                    let now = max(0, (starts.firstIndex { $0 > heard } ?? starts.count) - 1)
+                    let now = max(from, (starts.firstIndex { $0 > heard } ?? starts.count) - 1)
                     if now != self.word { self.word = now }
                 }
                 self.heard()

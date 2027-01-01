@@ -24,6 +24,7 @@ struct MarkerShape: Equatable {
     var words: [CGRect]
     var at: Int
     var exact = true        // false when the app only says where the whole paragraph is
+    var picture = false     // a frame around it, so the picture itself keeps its colours
     var window = CGRect.zero
     var paused = false
 }
@@ -71,7 +72,11 @@ final class MarkerLayer: CALayer {
         }
 
         guard s.exact else {   // only the paragraph is known, so every look becomes a frame around it
-            let r = now.insetBy(dx: -8, dy: -6)
+            let r = s.picture ? now.insetBy(dx: -6, dy: -6) : now.insetBy(dx: -8, dy: -6)
+            if s.picture, style != .spotlight {
+                set(dim, nil, .black); set(word, nil, color)
+                set(wide, rounded([r], 10).copy(strokingWithWidth: 4, lineCap: .round, lineJoin: .round, miterLimit: 1), color); return
+            }
             set(dim, style == .spotlight ? hole([r], s.window) : nil, .black.withAlphaComponent(0.55))
             set(wide, style == .spotlight ? nil : rounded([r], 10), color.withAlphaComponent(0.18))
             set(word, nil, color)

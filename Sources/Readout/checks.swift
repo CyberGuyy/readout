@@ -15,7 +15,10 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
     setvbuf(stdout, nil, _IONBF, 0)
     var bad = 0
     Floor.channel = "checks.\(getpid())"
-    let part = CommandLine.arguments.dropFirst().first
+    // The app part shows the player and the marker on whatever is open, so nothing gets there by accident.
+    guard let part = CommandLine.arguments.dropFirst().first, ["all", "words", "sound", "early", "voices", "controls", "aim", "app"].contains(part) else {
+        print("Name a part: words, sound, early, voices, controls or aim. The app part shows on screen, and so does all."); exit(2)
+    }
     func done() -> Never { print(bad == 0 ? "all passed" : "\(bad) failed"); exit(bad == 0 ? 0 : 1) }
     func same<T: Equatable>(_ name: String, _ got: T, _ want: T) {
         if got == want { print("ok   \(name)") } else { bad += 1; print("FAIL \(name)\n  got  \(got)\n  want \(want)") }
@@ -43,21 +46,58 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
     same("code", Script.spoken("a\nb\nc\nd", .code), "There's a 4-line code block here.")
     let long = Array(repeating: "This is a sentence of a sensible length.", count: 40).joined(separator: " ")
     let parts = clips([Block(kind: .text, text: long)])
-    has("first clip is short", parts[0].count <= 160); has("clips stay short", parts.allSatisfy { $0.count <= 400 })
+    has("clips stay a sensible length (\(parts.map(\.count)))", parts.allSatisfy { $0.count <= 600 })
     same("nothing lost", parts.joined(separator: " "), long)
 
     same("timestamps skipped", clips([Block(kind: .text, text: "Done."), Block(kind: .text, text: "21:32"), Block(kind: .text, text: "22/12 21:48")]), ["Done."])
 
+    // Said the way a person would read the page out
+    func said(_ b: (Kind, String)...) -> [String] { clips(b.map { Block(kind: $0.0, text: $0.1) }).flatMap { $0.components(separatedBy: "\n") } }
+    same("a numbered heading", said((.heading, "2. Margin"), (.text, "No player at all.")), ["Number 2: Margin.", "No player at all."])
+    same("with the number as a word", Pronounce.text("Number 2: Margin.\n1. Open it."), "Number two: Margin.\nFirst: Open it.")
+    same("a heading leads into its list", said((.heading, "The dot"), (.item, "Click it to pause, or drag it.")), ["The dot:", "Click it to pause, or drag it."])
+    same("but a question stays one", said((.heading, "What changed?"), (.item, "Nothing you can see, apart from this.")), ["What changed?", "Nothing you can see, apart from this."])
+    same("short items become one sentence", said((.text, "You need:"), (.item, "a passport"), (.item, "two photos"), (.item, "the form")), ["You need:", "a passport, two photos and the form."])
+    same("a choice isn't turned into all of them", said((.text, "Pick one:"), (.item, "red"), (.item, "green"), (.item, "blue")), ["Pick one:", "red, green, blue."])
+    same("longer items stay apart", said((.item, "The build is done and it passes."), (.item, "The app is installed.")).count, 2)
+    same("steps keep their numbers", said((.item, "1. Open it"), (.item, "2. Close it")), ["1. Open it.", "2. Close it."])
+    same("pictures are counted in each section", said((.heading, "1. Dot"), (.picture, "While it reads"), (.picture, "When you point at it"), (.heading, "2. Margin"), (.picture, "While it reads"), (.picture, "")),
+         ["Number 1: Dot.", "Image 1: While it reads.", "Image 2: When you point at it.", "Number 2: Margin.", "Image 1: While it reads.", "Image 2."])
+    same("one on its own isn't", said((.text, "Here it is."), (.picture, "The dot with its controls out")), ["Here it is.", "Image: The dot with its controls out."])
+    let sections = (1...6).flatMap { [Block(kind: .heading, text: "Part \($0)"), Block(kind: .text, text: String(repeating: "This is what the part says. ", count: 9))] }
+    has("lines are joined, and no heading is left at the end of a clip", clips(sections).count < 6 && clips(sections).allSatisfy { $0.hasPrefix("Part") && !$0.components(separatedBy: "\n").last!.hasPrefix("Part") })
+    same("each line is a place to skip to", Passage("One two.\nThree four five.\nSix.").stops, [0, 2, 5])
+
+    func box(_ role: String, _ c: [Node] = [], kind: String = "", sub: String = "", desc: String = "", width: Double = 600) -> Node { Node(role: role, subrole: sub, desc: desc, kind: kind, frame: CGRect(x: 0, y: 0, width: width, height: 20), children: c) }
+    func seen(_ n: Node) -> [String] { Pick.blocks(n).map { "\($0.block.kind): \($0.block.text)" } }
+    let sketch = g([t("T3 Code"), t("17:42")])
+    same("a drawing with a caption is a picture, and what's drawn in it isn't read", seen(g([box("AXGroup", [sketch, g([t("While it reads")])], kind: "figure")])), ["picture: While it reads"])
+    same("a table with a caption is still read", seen(g([box("AXGroup", [box("AXTable", [box("AXRow", [box("AXCell", [t("Cost")]), box("AXCell", [t("$5")])])]), g([t("Prices")])], kind: "figure")])), ["item: Cost, $5", "text: Prices"])
+    same("pictures, but not icons or file names", seen(g([box("AXImage", desc: "The dot"), box("AXImage", desc: "Settings", width: 16), box("AXImage", desc: "IMG_2034.png"), box("AXImage", desc: "image", width: 120), box("AXButton", [box("AXImage", desc: "Opens larger")])])), ["picture: The dot", "picture: ", "picture: Opens larger"])
+    same("a line that's all bold is a heading", seen(g([g([box("AXGroup", [t("The look")], sub: "AXStrongStyleGroup")]), g([box("AXGroup", [t("Player:")], sub: "AXStrongStyleGroup"), t(" dark glass")]), g([box("AXGroup", [t("Which do you want?")], sub: "AXStrongStyleGroup")])])), ["heading: The look", "text: Player: dark glass", "text: Which do you want?"])
+    func sheet(_ rows: [[String]]) -> Node { box("AXTable", rows.map { box("AXRow", $0.map { box("AXCell", $0.isEmpty ? [] : [t($0)]) }) }) }
+    same("a table row is one sentence", seen(sheet([["", "Before", "Now"], ["Start", "1.5 s", "0.3 s"]])), ["item: Start: Before, 1.5 s; Now, 0.3 s"])
+    same("unless the cells say more", seen(sheet([["", "Before", "Now"], ["Notes", "Saved nothing, correctly", "Same"]])), ["item: Notes. Before: Saved nothing, correctly. Now: Same"])
+    same("or have sentences in them", seen(sheet([["", "Before", "Now"], ["Start", "Slow. Very.", "Quick"]])), ["item: Start. Before: Slow. Very. Now: Quick"])
+    same("the top row is read when it names the table", seen(sheet([["Voice", "Where it goes"], ["Kokoro", "Your Mac"]])), ["heading: Voice, Where it goes", "item: Kokoro: Your Mac"])
+    let drawn = Node(role: "AXWebArea", children: [Node(role: "AXHeading", title: "1. Dot", children: [t("1. Dot")]), box("AXImage", desc: "The dot")])
+    func message(_ who: String, _ s: String) -> Node { g([speaker(who), t(s)] + (who == "You" ? [] : [Node(role: "AXButton", desc: "Copy message")])) }
+    let sent = Node(role: "AXWindow", children: [Node(role: "AXGroup", desc: "Conversation", children: [message("T3 Code", "An old reply."), message("You", "Show me."), g([drawn]), message("T3 Code", "Above is the dot.")])])
+    same("a page made for the reply is read with it", Pick.conversation(sent)?.map(\.text), ["1. Dot", "The dot", "Above is the dot."])
+
     let endless = Array(repeating: "words with no full stop at all, only commas", count: 40).joined(separator: " ")
     let bits = clips([Block(kind: .text, text: endless)])
-    has("text with no full stops is still cut up (\(bits.map(\.count)))", bits.allSatisfy { $0.count <= 361 })
+    has("text with no full stops is still cut up (\(bits.map(\.count)))", bits.allSatisfy { $0.count <= 601 })
     same("and nothing is lost", bits.joined(separator: " "), endless + ".")
 
     // Pointing at a word
     let el = (1...4).map { AXUIElementCreateApplication(pid_t(90_000 + $0)) }, para = "Open /Users/me/app/main.swift and run it."
     let told = Narration([Block(kind: .text, text: "First one.", pieces: [Piece(element: el[0], text: "First one.")]), Block(kind: .text, text: para, pieces: [Piece(element: el[1], text: para)])])
     func at(_ e: Int, _ word: String, _ whole: String) -> [Int]? { told.word(at: Spot(element: el[e], range: (whole as NSString).range(of: word))).map { [$0.index, $0.word] } }
-    same("a word pointed at is the word read", [at(0, "one.", "First one."), at(1, "run", para), at(1, "/Users/me/app/main.swift", para)], [[0, 1], [1, 3], [1, 1]])
+    same("a word pointed at is the word read", [at(0, "one.", "First one."), at(1, "run", para), at(1, "/Users/me/app/main.swift", para)], [[0, 1], [0, 5], [0, 3]])
+    let figure = Narration([Block(kind: .text, text: "Look.", pieces: [Piece(element: el[0], text: "Look.")]), Block(kind: .picture, text: "The dot", pieces: [Piece(element: el[1], text: "")])])
+    same("the whole picture is marked while its name is said", figure.spots[0].dropFirst().map { $0 == Spot(element: el[1], range: nil) }, [true, true, true])
+    same("and pointing at it reads from there", figure.word(at: Spot(element: el[1], range: nil)).map { [$0.index, $0.word] }, [0, 1])
     has("and somewhere else is somewhere else", told.word(at: Spot(element: el[2], range: NSRange(location: 0, length: 3))) == nil)
     let grid = (0..<12).map { CGRect(x: 10 + Double($0 % 4) * 50, y: 100 + Double($0 / 4) * 24, width: 44, height: 18) }
     has("finds the word at a point", grid.indices.allSatisfy { i in Aim.nearest(CGPoint(x: grid[i].midX, y: grid[i].midY), 12) { grid[$0] } == i })
@@ -102,7 +142,7 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
         func until(_ limit: Double, _ ok: () -> Bool) async -> Double? {
             let t = Date(); while Date().timeIntervalSince(t) < limit { if ok() { return Date().timeIntervalSince(t) }; await wait(0.02) }; return nil
         }
-        if part == nil || part == "all" || part == "sound" {
+        if part == "all" || part == "sound" {
         do {
             let t = Date(), b = try await MacVoice.speak("This sentence is spoken by the Mac."), n = Int(b.frameLength)
             has("mac voice is quick (\(Date().timeIntervalSince(t))s)", Date().timeIntervalSince(t) < 10)
@@ -125,7 +165,7 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
         }
         if part == "sound" { done() }
         FakeEleven.standInIfOffline()
-        if part == nil || part == "all" || part == "early" {
+        if part == "all" || part == "early" {
         // Speaking before the whole clip has arrived
         URLProtocol.registerClass(FakeEleven.self)
         r.speed = 1
@@ -147,6 +187,13 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
         let a2 = await read("stalls")
         has("a stall is waited out (\(r.waited)s)", r.waited > 1 && a2.end - a2.start > sound + 1 && r.notice == nil)
         has("and the marker waits too (\(a2.end - a2.last)s before the end, \(a1.end - a1.last)s without one)", abs((a2.end - a2.last) - (a1.end - a1.last)) < 0.35)
+        let a4 = await read("trails")
+        has("silence at the end of a clip isn't waited through (\(a4.end - a4.start)s of \(sound + 1)s)", a4.end - a4.start < sound + 0.5 && a4.end - a4.start > sound - 0.1)
+        // Six sentences, and the word pointed at is in the last of them
+        let six = Array(repeating: long, count: 6).joined(separator: " "), far = count * 5 + 4, t0 = Date()
+        start([six], fake("steady"), word: far); _ = await until(20) { r.started > t0 }
+        has("a word late in a long clip doesn't wait for what's before it (\(r.started.timeIntervalSince(t0))s)", r.started.timeIntervalSince(t0) < FakeEleven.pace * 5 && r.word == far)
+        _ = await until(20) { r.state == .finished }; has("and it carries on from there", r.word == count * 6 - 1 && Date().timeIntervalSince(r.started) < sound + 0.5)
         let a3 = await read("breaks")
         has("breaking off halfway is finished by another voice (\(a3.end - a3.start)s)", r.notice?.contains("instead") == true && a3.last < a3.end && a3.end - a3.start > sound * 0.7); print("     \(r.notice ?? "")")
         start([long, "The end."], fake("stalls")); _ = await until(10) { r.word > 1 }
@@ -164,7 +211,7 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
         r.speed = 1.5
         }
         if part == "early" { done() }
-        if part == nil || part == "all" || part == "voices" {
+        if part == "all" || part == "voices" {
         r.speed = 1.5; start(["The free voice, first clip.", "The free voice, second clip."], .standard)
         has("kokoro plays through", await until(60) { r.state == .finished } != nil && r.notice == nil)
         let river = Voice(engine: .eleven, key: Voice.river, name: "River", note: "")
@@ -184,7 +231,7 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
 
         }
         if part == "voices" { done() }
-        if part == nil || part == "all" || part == "controls" {
+        if part == "all" || part == "controls" {
         // Letting go of the speakers, and carrying on afterwards
         r.quiet = 0.6; start(["One short sentence."], .mac); _ = await until(15) { r.state == .finished }
         has("awake right after", r.awake); await wait(1); has("asleep once it's quiet", !r.awake)
@@ -202,6 +249,10 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
         // Going back: first to the start of this clip, then to the one before
         start(["One.", "This second clip is long enough to get some way into before going back."], .mac); r.skip(1)
         _ = await until(15) { r.word > 6 }; r.skip(-1); same("back restarts the clip", r.index, 1); r.skip(-1); same("back again goes to the one before", r.index, 0); r.stop()
+
+        // The same, line by line within a clip
+        start(["One two three.\nFour five six.\nSeven eight nine."], .mac); _ = await until(10) { r.word > 0 }
+        r.skip(1); same("skips to the next line", [r.index, r.word], [0, 3]); r.skip(1); r.skip(-1); same("and back to the one before", [r.index, r.word], [0, 3]); r.stop()
 
         // Starting at a word
         let long = "This sentence has quite a few words in it, and the voice should be able to begin at any one of them. It then goes on to the end."
@@ -240,7 +291,7 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
         if part == "controls" { done() }
 
         // Finding words in the real T3 Code by where they are. Only looks; nothing is shown or clicked.
-        if part == nil || part == "all" || part == "aim" {
+        if part == "all" || part == "aim" {
             if let t3 = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName?.hasPrefix("T3 Code") == true }), AXIsProcessTrusted(),
                let w = AX.element(AXUIElementCreateApplication(t3.processIdentifier), "AXFocusedWindow"), let top = AX.frame(w) {
                 let tree = AX.tree(w, deadline: Date().addingTimeInterval(2.5)), n = Narration(Pick.blocks(tree).map(\.block)), floor = Pick.composer(tree).flatMap(AX.frame)?.minY ?? top.maxY
@@ -248,7 +299,7 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
                 for s in n.spots.joined().compactMap({ $0 }) where tried < 60 {
                     guard let r = Follower.bounds(s), r.height < 40, r.minY > top.minY + 110, r.maxY < floor - 30 else { continue }
                     tried += 1; let t = Date(), h = Aim.find(CGPoint(x: r.midX, y: r.midY), t3.processIdentifier); slow = max(slow, Date().timeIntervalSince(t))
-                    if let h, CFEqual(h.spot.element, s.element), NSIntersectionRange(h.spot.range, s.range).length > 0 { right += 1 }
+                    if let h, CFEqual(h.spot.element, s.element), NSIntersectionRange(h.spot.range ?? NSRange(), s.range ?? NSRange()).length > 0 { right += 1 }
                 }
                 if tried == 0 { print("skipped: pointing at words. No text is in view.") } else { has("finds the word under the pointer in T3 Code (\(right) of \(tried), at most \(Int(slow * 1000)) ms)", right >= tried * 9 / 10) }
             } else { print("skipped: pointing at words. T3 Code has to be open.") }
@@ -293,7 +344,7 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
             // Ask the app itself which word is under the marker.
             var right = 0
             for (s, r) in marked {
-                var at = CFRange(location: s.range.location, length: s.range.length), out: AnyObject?, b = CGRect.zero
+                var at = CFRange(location: s.range?.location ?? 0, length: s.range?.length ?? 0), out: AnyObject?, b = CGRect.zero
                 AXUIElementCopyParameterizedAttributeValue(s.element, "AXBoundsForRange" as CFString, AXValueCreate(.cfRange, &at)!, &out)
                 if let out { AXValueGetValue(out as! AXValue, .cgRect, &b) }
                 if let r, abs(b.width - r.width) < 1, abs(b.minX - r.minX) < 1 { right += 1 }

@@ -112,7 +112,7 @@ package actor Kokoro {
         return (b, Timing.sounds(text, normalized: r.normalizedText, ids: r.inputIds, durations: r.predictedDurations, seconds: Double(n) / 24_000))
     }
 
-    /// Says the opening on its own first, so it can be heard while the rest is made.
+    /// Made a few lines at a time, so the opening can be heard while the rest is made.
     package func stream(_ text: String, voice: String, speed: Double, got: @MainActor (Snippet) -> Void) async throws {
         var length = 0.0, words: [Double]? = []
         for part in Self.parts(text) {
@@ -126,10 +126,11 @@ package actor Kokoro {
     }
     /// The opening is whole sentences, and long enough to still be talking when the rest is ready.
     package static func parts(_ text: String, least: Int = 30) -> [String] {
-        let all = Script.sentences(text)
-        var n = 0, first = ""
-        while n < all.count, first.count < least { first += (first.isEmpty ? "" : " ") + all[n]; n += 1 }
-        return n < all.count ? [first, all[n...].joined(separator: " ")] : [text]
+        var out: [String] = []
+        for s in Script.sentences(text) {
+            if let l = out.last, l.count < least || (out.count > 1 && l.count + s.count < 300) { out[out.count - 1] += " " + s } else { out.append(s) }
+        }
+        return out
     }
 }
 

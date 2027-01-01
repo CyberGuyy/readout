@@ -13,7 +13,9 @@ package enum Pronounce {
         ("fps", "frames per second"), ("k|K", "thousand"), ("M", "million"), ("bn|B", "billion"),
     ]
 
-    package static func text(_ written: String) -> String {
+    package static func text(_ written: String) -> String { written.split(separator: "\n").map { line(String($0)) }.joined(separator: "\n") }
+
+    private static func line(_ written: String) -> String {
         var s = written
         func sub(_ pattern: String, _ with: String) { s = s.replacingOccurrences(of: pattern, with: with, options: .regularExpression) }
         let letters = s.unicodeScalars.filter(\.properties.isAlphabetic)

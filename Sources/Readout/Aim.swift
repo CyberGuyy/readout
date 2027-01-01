@@ -85,15 +85,22 @@ import VoiceCore
     nonisolated static func find(_ p: CGPoint, _ pid: pid_t) -> Hit? {
         let app = AXUIElementCreateApplication(pid); AXUIElementSetMessagingTimeout(app, 0.5)
         var raw: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(app, Float(p.x), Float(p.y), &raw) == .success, let raw, let e = text(raw, p, 4), let s = AX.attr(e, "AXValue") as? String else { return nil }
-        var up = e
+        guard AXUIElementCopyElementAtPosition(app, Float(p.x), Float(p.y), &raw) == .success, let raw else { return nil }
+        let line = text(raw, p, 4), e = line ?? raw, s = line.flatMap { AX.attr($0, "AXValue") as? String } ?? ""
+        /// Anywhere on a picture is the picture.
+        func whole(_ e: AXUIElement) -> Hit? { AX.frame(e).flatMap { $0.width >= 90 ? Hit(spot: Spot(element: e, range: nil), rect: $0) : nil } }
+        var up = e, picture = AX.attr(raw, "AXRole") as? String == "AXImage" ? whole(raw) : nil, plain = true
         for _ in 0..<60 {
             guard let parent = AX.element(up, "AXParent") else { break }
             let role = AX.attr(parent, "AXRole") as? String ?? "", sub = AX.attr(parent, "AXSubrole") as? String ?? ""
+            if role == "AXTable" || sub == "AXCodeStyleGroup" { plain = false }
+            if plain, AX.attr(parent, "AXRoleDescription") as? String == "figure" { picture = whole(parent) }
+            if picture != nil, role == "AXButton" { up = parent; continue }   // click to enlarge
             if Pick.controls.contains(role) || Pick.neverDescend.contains(role) || Pick.chrome.contains(sub) { return nil }
             if role == "AXWebArea" || role == "AXWindow" { break }
             up = parent
         }
+        if let picture { return picture }
         let words = Match.words(s).map { Spot(element: e, range: NSRange($0.range, in: s)) }
         guard !words.isEmpty else { return nil }
         if let i = nearest(p, words.count, { Follower.bounds(words[$0]) }), let r = Follower.bounds(words[i]) { return Hit(spot: words[i], rect: r) }
@@ -126,11 +133,20 @@ extension Narration {
         for (i, row) in spots.enumerated() {
             for (w, x) in row.enumerated() {
                 guard let x, CFEqual(x.element, s.element) else { continue }
-                if NSMaxRange(x.range) > s.range.location { return (i, w) }
+                guard let here = x.range, let there = s.range else { return (i, w) }
+                if NSMaxRange(here) > there.location { return (i, w) }
                 before = (i, w)
             }
         }
-        return before
+        if let before { return before }
+        // Something inside a picture, or its caption.
+        var up = s.element
+        for _ in 0..<12 {
+            guard let parent = AX.element(up, "AXParent") else { break }
+            for (i, row) in spots.enumerated() { if let w = row.firstIndex(where: { $0.map { $0.range == nil && CFEqual($0.element, parent) } ?? false }) { return (i, w) } }
+            up = parent
+        }
+        return nil
     }
 }
 

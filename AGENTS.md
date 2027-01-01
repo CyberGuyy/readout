@@ -5,6 +5,8 @@ Two SwiftUI/AppKit menu bar apps on one shared core. README.md has the layout an
 - Shared behaviour goes in `VoiceCore`; the apps never copy from each other.
 - Identity: Readout is black and white, solid and dark, in the system font, with a grey marker. Dive Radio is purple; Skydive's saved instructions look for "a purple outline", so its colour and slash commands are an interface.
 - Readout is for people with ADHD, so it must not distract. Its player is one dot and never shows the words: those are on the page, with the marker on them. Nothing moves except the marker, which steps and never slides, and the dot's ring. Controls come out only under the pointer.
+- A voice's tone starts over with every request, and each clip ends in up to 0.7 seconds of silence. So lines are joined into passages (`Script.gather`), and that silence is cut (`Clip.add`). Keep requests few.
+- How things are said has two steps: `Script.aloud` turns layout into sentences, which the marker follows, then `Pronounce` spells them out for the voice only.
 - Look and feel: full-white text, state shown by fill and shape rather than status text, short fades instead of springs, Reduce Motion respected.
 - `./build.sh` replaces the installed apps and restarts any that were running. `./build.sh test` is silent and leaves them alone; its app part needs T3 Code open on a conversation and shows the dot and marker for a few seconds, so ask before running it while David works. The other parts must stay off screen: macOS pushes titled windows back on.
 - `READOUT_SHOTS=<folder>` or `RADIO_SHOTS=<folder>` with `./build.sh test` saves pictures of the UI.

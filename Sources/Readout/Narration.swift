@@ -9,23 +9,16 @@ struct Narration {
 
     init() {}
     init(_ blocks: [Block]) {
-        var total = 0
-        for b in blocks {
-            let line = Script.spoken(b.text, b.kind)
-            guard line.rangeOfCharacter(from: .alphanumerics) != nil else { continue }
-            if b.text.range(of: #"^\s*(\d{1,2}[/.]\d{1,2}([/.]\d{2,4})?,?\s+)?\d{1,2}:\d{2}(\s?[AaPp][Mm])?\s*$"#, options: .regularExpression) != nil { continue }   // message timestamps
-            total += line.count
-            if total > Self.maxCharacters { passages.append(Passage("That's as far as I read in one go.")); spots.append([]); break }
-            var places = Match.spots(line, b.pieces)[...]
-            if b.kind == .heading, !passages.isEmpty { passages[passages.count - 1].pause = 0.7 }   // a new section needs a clear break
-            for piece in Script.split(line, limit: passages.isEmpty ? Script.opening : Script.usual) {
-                let mine = places.prefix(Match.words(piece).count)
-                places = places.dropFirst(mine.count)
-                passages.append(Passage(piece, pause: 0.1)); spots.append(Array(mine))
-            }
-            // The layout is what tells a reader where one thought ends. A listener needs a silence there instead.
-            passages[passages.count - 1].pause = switch b.kind { case .heading: 0.45; case .item: 0.3; case .text, .code: 0.4 }
+        let blocks = blocks.filter { $0.text.range(of: #"^\s*(\d{1,2}[/.]\d{1,2}([/.]\d{2,4})?,?\s+)?\d{1,2}:\d{2}(\s?[AaPp][Mm])?\s*$"#, options: .regularExpression) == nil }   // message timestamps
+        var lines: [(text: String, kind: Kind)] = [], places: [Spot?] = [], total = 0
+        for l in Script.aloud(blocks.map { ($0.text, $0.kind) }) {
+            total += l.text.count
+            if total > Self.maxCharacters { lines.append(("That's as far as I read in one go.", .text)); break }
+            lines.append((l.text, l.kind)); places += Match.spots(l.text, blocks[l.from].flatMap(\.pieces))
         }
+        passages = Script.gather(lines)
+        var rest = places[...]
+        spots = passages.map { p in let mine = rest.prefix(Match.words(p.text).count); rest = rest.dropFirst(mine.count); return Array(mine) }
     }
 
     /// The sentence around a word, as places on screen. Nil when any of it can't be placed.

@@ -212,5 +212,5 @@ MainActor.assumeIsolated {
     NSApplication.shared.run()
 }
 #else
-MainActor.assumeIsolated { runChecks() }
+MainActor.assumeIsolated { if args.count > 3, args[1] == "--record" { record(args[2], to: args[3]) } else if args.count > 2, args[1] == "--look", let p = pid_t(args[2]) { look(p) } else { runChecks() } }
 #endif

@@ -3,13 +3,14 @@ import AppKit
 import ApplicationServices
 import VoiceCore
 
-/// A word on screen: which text element it's in, and where in that element's text.
-struct Spot: Equatable { let element: AXUIElement; let range: NSRange }
+/// A place on screen: a word, by the text element it's in and where in that element's text. Or with no range, a whole picture.
+struct Spot: Equatable { let element: AXUIElement; let range: NSRange? }
 
 extension Match {
     /// Where each spoken word sits on screen. Words that were added for speech stay on the one before.
     static func spots(_ spoken: String, _ pieces: [Piece]) -> [Spot?] {
         let said = words(spoken).map(\.text)
+        if let p = pieces.first, p.text.isEmpty { return said.map { _ in Spot(element: p.element, range: nil) } }
         var written: [Substring] = [], places: [Spot] = []
         for p in pieces {
             for w in words(p.text) { written.append(w.text); places.append(Spot(element: p.element, range: NSRange(w.range, in: p.text))) }
@@ -112,7 +113,8 @@ struct Cue { let words: [Spot]; let at: Int; let paused: Bool; var spot: Spot { 
     }
 
     nonisolated static func bounds(_ s: Spot) -> CGRect? {
-        var range = CFRange(location: s.range.location, length: s.range.length), out: AnyObject?, r = CGRect.zero
+        guard let at = s.range else { return nil }
+        var range = CFRange(location: at.location, length: at.length), out: AnyObject?, r = CGRect.zero
         guard AXUIElementCopyParameterizedAttributeValue(s.element, "AXBoundsForRange" as CFString, AXValueCreate(.cfRange, &range)!, &out) == .success,
               let out, CFGetTypeID(out) == AXValueGetTypeID() else { return nil }
         AXValueGetValue(out as! AXValue, .cgRect, &r)
@@ -122,6 +124,7 @@ struct Cue { let words: [Spot]; let at: Int; let paused: Bool; var spot: Spot { 
     /// Nil when the word being said can't be seen right now.
     nonisolated private static func find(_ cue: Cue, _ composer: AXUIElement?, sentence: Bool) -> MarkerShape? {
         guard let here = visible(cue.spot.element, composer) else { return nil }
+        if cue.spot.range == nil { return MarkerShape(words: [here.seen], at: 0, exact: false, picture: true, window: here.window, paused: cue.paused) }
         // Chrome only knows where whole paragraphs are.
         guard let word = bounds(cue.spot) else { return MarkerShape(words: [here.seen], at: 0, exact: false, window: here.window, paused: cue.paused) }
         guard word.midY > here.seen.minY, word.midY < here.seen.maxY else { return nil }
