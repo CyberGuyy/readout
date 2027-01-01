@@ -4,21 +4,23 @@ import VoiceCore
 import SwiftUI
 
 enum Glyph {
-    /// White like the other icons at rest, and in Readout's own colour while it reads. It never moves.
+    /// Lines at rest, and a solid tile with the lines cut out of it while it reads. It never moves.
     static func menuBar(lit: Bool, faint: Bool = false) -> NSImage {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
-            let color = lit ? NSColor(Look.accent).withAlphaComponent(faint ? 0.6 : 1) : .black
-            color.setFill()
-            func bar(_ r: CGRect, _ radius: CGFloat) { NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius).fill() }
-            bar(CGRect(x: 1, y: 2, width: 16, height: 2), 1)
-            bar(CGRect(x: 1, y: 14, width: 10, height: 2), 1)
-            bar(CGRect(x: 5.5, y: 6, width: 7, height: 6), 1.8)
-            bar(CGRect(x: 1, y: 8, width: 3, height: 2), 1)
-            bar(CGRect(x: 14, y: 8, width: 3, height: 2), 1)
+            func bar(_ x: Double, _ y: Double, _ w: Double, _ h: Double, _ radius: Double) { NSBezierPath(roundedRect: CGRect(x: x, y: y, width: w, height: h), xRadius: radius, yRadius: radius).fill() }
+            NSColor.black.withAlphaComponent(faint ? 0.6 : 1).setFill()
+            if lit {
+                bar(0, 0, 18, 18, 4.5)
+                let c = NSGraphicsContext.current!.cgContext
+                c.setBlendMode(.clear); c.translateBy(x: 9, y: 9); c.scaleBy(x: 0.72, y: 0.72); c.translateBy(x: -9, y: -9)
+            }
+            bar(1, 2, 16, 2, 1)
+            bar(1, 8, 3, 2, 1); bar(5.5, 6, 7, 6, 1.8); bar(14, 8, 3, 2, 1)
+            bar(1, 14, 10, 2, 1)
             return true
         }
-        image.isTemplate = !lit
-        image.accessibilityDescription = "Readout"
+        image.isTemplate = true
+        image.accessibilityDescription = lit ? "Readout, reading" : "Readout"
         return image
     }
 }

@@ -5,11 +5,13 @@ import Combine
 import SwiftUI
 import VoiceCore
 
-Look.accent = Color(red: 0.55, green: 0.86, blue: 0.78)   // sea glass
-Look.ink = Color(red: 0.05, green: 0.06, blue: 0.07)
+// Black and white. The marker is a grey that shows on dark pages and light ones.
+Look.accent = .white
+Look.ink = Color(red: 0.11, green: 0.11, blue: 0.125)
+Look.on = Color(white: 0.55)
 
 @MainActor final class App: NSObject, NSApplicationDelegate {
-    let reader = Reader(lingers: true, speed: 1.5), follower = Follower(), source = Source()
+    let reader = Reader(lingers: true, speed: 1.5), follower = Follower(), aim = Aim(), source = Source()
     private(set) var narration = Narration()
     private(set) var panel: PlayerPanel!
     private var item: NSStatusItem!, floor: Floor!
@@ -39,6 +41,7 @@ Look.ink = Color(red: 0.05, green: 0.06, blue: 0.07)
         reader.$state.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] _ in self?.refresh() }.store(in: &watch)
         reader.$notice.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] _ in self?.panel.fit() }.store(in: &watch)
         reader.heard = { [weak self] in self?.follow() }
+        aim.pick = { [weak self] in self?.read(from: $0, in: $1) }
         Hotkey.shared.action = { [weak self] in self?.trigger() }
         Hotkey.shared.register(Shortcut.current)
         reader.warmUp()
@@ -97,6 +100,24 @@ Look.ink = Color(red: 0.05, green: 0.06, blue: 0.07)
         }
     }
 
+    /// Carries on from a word that was pointed at. In another message, that message becomes what's being read.
+    private func read(from spot: Spot, in app: NSRunningApplication) {
+        if let w = narration.word(at: spot) { reader.jump(to: w.index, word: w.word); return }
+        looking?.cancel()
+        looking = Task {
+            let new = await Task.detached(priority: .userInitiated) { () -> (Narration, AXUIElement?)? in
+                let ax = AXUIElementCreateApplication(app.processIdentifier); AXUIElementSetMessagingTimeout(ax, 2)
+                guard let w = AX.element(ax, "AXFocusedWindow") ?? AX.element(ax, "AXMainWindow") else { return nil }
+                let t = AX.tree(w, deadline: Date().addingTimeInterval(2.5))
+                return Pick.around(t, spot.element).map { (Narration($0), Pick.composer(t)) }
+            }.value
+            guard !Task.isCancelled, reader.state != .idle, let new, let w = new.0.word(at: spot) else { return }
+            narration = new.0; cue = nil; source.app = app
+            follower.begin(app, composer: new.1)
+            reader.start(new.0.passages, at: w.index, word: w.word)
+        }
+    }
+
     /// Tells the marker where the word being said is, or that there isn't one.
     private func follow() {
         guard reader.sounding, reader.trying == nil else { follower.show(nil); return }
@@ -114,6 +135,7 @@ Look.ink = Color(red: 0.05, green: 0.06, blue: 0.07)
 
     private func refresh() {
         drawIcon()
+        aim.active = reader.trying == nil && !reader.queue.isEmpty && [.playing, .paused, .finished].contains(reader.state)
         // Trying a voice in Settings has its own stop button.
         if reader.state == .idle || (reader.trying != nil && reader.state == .playing) { hide?.cancel(); panel.go(); return }
         panel.come(); linger()

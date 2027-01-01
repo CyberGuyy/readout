@@ -123,6 +123,7 @@ struct SettingsView: View {
         VStack(spacing: 14) {
             Card {
                 Line("Read or pause", "Select text first to read only that.") { ShortcutButton(changed: shortcutChanged) }
+                Line("Read from any word", "While it's reading, hold ⌥ and click the word.") { Text("⌥ click").font(.system(size: 13, weight: .semibold)) }
                 LoginLine()
             }
             Card {

@@ -43,30 +43,3 @@ struct Narration {
         return nil
     }
 }
-
-/// The two lines or so of text the player shows at once, and which word in them is being said.
-struct Prompt: Equatable {
-    var words: [String], at: Int, page: Int
-    static let room = 88   // characters that fit on two lines
-
-    init(_ text: String, word: Int) {
-        var pages: [[String]] = []
-        for s in Script.sentences(text) {
-            // A long sentence is shown in even parts, so the last one isn't a single stray word.
-            let all = Match.words(s).map { String($0.text) }, length = all.reduce(0) { $0 + $1.count + 1 }
-            let share = Double(length) / (Double(length) / Double(Self.room)).rounded(.up)
-            var part: [String] = [], size = 0, used = 0, parts = 1
-            for w in all {
-                if !part.isEmpty, Double(used + w.count / 2) > share * Double(parts) || size + w.count > Self.room { pages.append(part); part = []; size = 0; parts += 1 }
-                part.append(w); size += w.count + 1; used += w.count + 1
-            }
-            if !part.isEmpty { pages.append(part) }
-        }
-        var left = max(0, word)
-        for (i, p) in pages.enumerated() {
-            if left < p.count { self.words = p; at = left; page = i; return }
-            left -= p.count
-        }
-        words = pages.last ?? []; at = max(0, words.count - 1); page = max(0, pages.count - 1)
-    }
-}

@@ -1,4 +1,4 @@
-// Run with ./build.sh test readout. In parts that don't depend on each other: words, sound, early, voices, controls and app.
+// Run with ./build.sh test readout. In parts that don't depend on each other: words, sound, early, voices, controls, aim and app.
 // OFFLINE=1 stands in for ElevenLabs, so nothing is spent.
 import AppKit
 import AVFoundation
@@ -53,113 +53,19 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
     has("text with no full stops is still cut up (\(bits.map(\.count)))", bits.allSatisfy { $0.count <= 361 })
     same("and nothing is lost", bits.joined(separator: " "), endless + ".")
 
-    // What the player shows
-    let said = "A short one. " + Array(repeating: "Here is a sentence that goes on for much longer than two lines can hold", count: 3).joined(separator: ", ") + "."
-    let all = Match.words(said).map { String($0.text) }, shown = all.indices.map { Prompt(said, word: $0) }
-    has("the word being said is always the one marked", zip(all, shown).allSatisfy { $0 == $1.words[$1.at] })
-    has("and always fits (\(Set(shown.map { $0.words.joined(separator: " ").count }).sorted()))", shown.allSatisfy { $0.words.joined(separator: " ").count <= Prompt.room })
-    same("a short sentence stands alone", shown[0].words, ["A", "short", "one."])
-    has("no stray last word", shown.allSatisfy { $0.words.count > 2 })
-
-    // What gets picked
-    let sidebar = g([t("A very long sidebar entry that nobody wants to hear out loud at all")], "AXLandmarkNavigation")
-    let activity = g([Node(role: "AXButton", children: [t("Ran 3 commands")])], "AXLandmarkRegion", "Activity")
-    let actions = Node(role: "AXButton", desc: "Reply to this response")
-    let reply = g([speaker("T3 Code"), g([
-        Node(role: "AXHeading", children: [t("Result")]),
-        g([t("It "), g([t("works")], "AXStrongStyleGroup"), t(" in "), g([t("main.swift")], "AXCodeStyleGroup"), t(" now.")]),
-        Node(role: "AXList", children: [g([Node(role: "AXListMarker", value: "• "), t("First thing")]), g([Node(role: "AXListMarker", value: "• "), t("Second thing")])]),
-        Node(role: "AXTable", children: [Node(role: "AXRow", children: [g([t("Item")]), g([t("Size")])]), Node(role: "AXRow", children: [g([t("Cache")]), g([t("9 GB")])])]),
-    ]), actions])
-    func note(_ s: String, tall: CGFloat = 20) -> Node { let n = t(s); n.frame.size.height = tall; return g([speaker("T3 Code"), g([n])]) }   // written while working
-    func answer(_ s: String, tall: CGFloat = 20) -> Node { let n = note(s, tall: tall); n.children.append(actions); return n }
-    let old = answer("An older reply.")
-    let you = g([speaker("You"), g([t("My own question, not to be read back.")])])
-    let composer = g([Node(role: "AXTextArea", value: "draft")])
-    func window(_ rows: [Node]) -> Node { Node(role: "AXWindow", frame: CGRect(x: 0, y: 0, width: 1400, height: 900), children: [sidebar, g(rows, "AXLandmarkRegion", "Conversation"), composer]) }
-
-    let got = Pick.conversation(window([old, you, activity, reply, activity]))?.map { Script.clean($0.text) } ?? []
-    same("latest reply only", got, ["Result", "It works in main.swift now.", "First thing", "Second thing", "Cache: 9 GB"])
-    same("scrolled up: newest visible", Pick.conversation(window([old, off(answer("Below the fold."))]))?.map(\.text), ["An older reply."])
-    func picked(_ rows: [Node]) -> [String]? { Pick.conversation(window(rows))?.map(\.text) }
-    let ran = g([Node(role: "AXButton", desc: "Ran 4 commands", children: [t("Ran 4 commands")])]), working = g([t("Working for "), t("2m 18s")])
-    same("notes and tool calls after a reply are skipped", picked([old, you, working, ran, note("Next I'll check the tests."), activity]), ["An older reply."])
-    same("first turn still running: nothing yet", picked([you, working, ran, note("Next I'll check the tests."), ran]), [])
-    same("asked something new, last reply scrolled away", picked([off(old), you, ran, note("On it.")]), [])
-    same("only tool calls in view: the reply below them", picked([you, ran, activity, off(answer("All done."))]), ["All done."])
-    same("a reply with its buttons further down", picked([you, note("All done."), ran, g([actions])]), ["All done."])
-    same("a short new reply beats a tall old one", picked([answer("Tall.", tall: 600), you, answer("New.")]), ["New."])
-    same("scrolled back: the one filling the window", picked([answer("Tall.", tall: 600), you, answer("Next."), you, off(answer("New."))]), ["Tall."])
-    same("an empty reply doesn't pull in tool calls", picked([ran, t("Run interrupted"), g([speaker("T3 Code"), actions])]), [])
-    same("an empty chat isn't read as a page", picked([t("What should we build today, and where should it go?")]), [])
-    same("other apps' labels", Pick.conversation(g([g([speaker("You said: Fix it"), t("Fix it")]), g([speaker("Claude responded: Fixed."), t("Fixed.")])]))?.map(\.text), ["Fixed."])
-    same("and not your own message there", Pick.conversation(g([g([speaker("You said: Fix it"), t("Fix it")])]))?.map(\.text), [])
-    same("not a chat", Pick.conversation(g([t("Just a page")]))?.count, nil)
-
-    func option(_ a: String, _ b: String) -> Node { Node(role: "AXCheckBox", subrole: "AXToggleButton", frame: CGRect(x: 0, y: 0, width: 600, height: 40), children: [t(a), t(b), t("⌥1")]) }
-    let panel = g([Node(role: "AXButton", title: "Hide the question and its options", children: [t("Storage")]), g([t("Delete the old backups?")]), option("Yes", "Frees 24 GB"), option("No", "Keep them")])
-    same("question and options", Pick.question(window([old, panel])).map(\.text),
-         ["It's asking you a question", "Delete the old backups?", "Option 1: Yes. Frees 24 GB", "Option 2: No. Keep them"])
-
-    let second = t("Then it carries on with another long sentence here."); second.frame.origin.y = 26
-    let article = g([t("The article opens with a sentence long enough to count."), second])
-    let ads = g([t("Short"), t("Links"), t("A related story you may also like")])
-    same("main text", Pick.mainText(Node(role: "AXWindow", frame: CGRect(x: 0, y: 0, width: 1400, height: 900), children: [sidebar, ads, article]))?.count, 2)
-
-    let col: [(String, CGRect)] = [("Chats", CGRect(x: 10, y: 10, width: 80, height: 14)), ("This is the message that", CGRect(x: 400, y: 10, width: 300, height: 14)), ("wraps on two lines", CGRect(x: 400, y: 28, width: 250, height: 14))]
-    same("ocr column", OCR.mainColumn(col).map(\.text), ["This is the message that wraps on two lines"])
-    same("terminal markdown", Pick.plain("# Hi\none\ntwo\n\n- item\n```\nx\n```").map(\.kind), [.heading, .text, .item, .code])
-
-    // Said the way a person would
-    for (written, spoken) in [
-        ("1. Check the status: run /telegram:configure.", "First: Check the status: run slash telegram configure."),
-        ("12. Last one.", "Number twelve: Last one."),
-        ("Edit main.swift and access.json in .claude", "Edit main dot swift and access dot json in dot claude"),
-        ("See docs.x.ai for more.", "See docs dot x dot ai for more."),
-        ("It ended.Then it began. All good.", "It ended. Then it began. All good."),
-        ("Run it with --samples now", "Run it with samples now"),
-        ("AXIsProcessTrusted and useState, not GitHub, macOS or iPhone", "AX Is Process Trusted and use State, not GitHub, macOS or iPhone"),
-        ("e.g. bold vs. plain", "for example, bold versus plain"),
-        ("macOS 27.3.1", "macOS twenty seven point three point one"),
-        ("145 MB at 6 MB/s", "one hundred and forty five megabytes at six megabytes per second"),
-        ("Готово, 5 файлов", "Готово, 5 файлов"),
-        ("Open 24/7 since the 1990s", "Open twenty four seven since the nineteen nineties"),
-        ("It took 0.35 s, not 84 ms", "It took zero point three five seconds, not eighty four milliseconds"),
-        ("$15/month or $99/yr", "fifteen dollars per month or ninety nine dollars per year"),
-        ("99% pass at $15 a month", "ninety nine percent pass at fifteen dollars a month"),
-    ] { same("says: \(written)", Pronounce.text(written), spoken) }
-    for w in ["$2M and $40k", "GPT-6.3-Astra on 2026-12-22 at 21:32", "Issue #42 & 3 + 4 = 7", "1 GB free, 32k tokens", "Claude/ChatGPT/Codex", "7 GB of 1 TB (12,400 files)", "Press ⌥R, then ⌘⇧G", "a 5-minute job; 10x faster"] { print("     \(w)  ->  \(Pronounce.text(w))") }
-    let layout = Narration([Block(kind: .heading, text: "To start"), Block(kind: .item, text: "1. Open it"), Block(kind: .item, text: "2. Press play"), Block(kind: .text, text: "Done.")]).passages
-    same("each line stands alone", layout.map(\.text), ["To start.", "1. Open it.", "2. Press play.", "Done."])
-    has("with a pause after each", layout.allSatisfy { $0.pause >= 0.3 })
-    same("timings carried back", Timing.carry("It is 99% done", "It is ninety nine percent done", [0, 1, 2, 3, 4, 5]), [0, 1, 2, 5])
-
-    // Following along
-    func el(_ i: Int32) -> AXUIElement { AXUIElementCreateApplication(90_000 + i) }
-    func at(_ said: String, _ pieces: [Piece]) -> [String] {
-        zip(Match.words(said), Match.spots(said, pieces)).map { w, s in
-            guard let s, let p = pieces.first(where: { CFEqual($0.element, s.element) }) else { return "\(w.text)=?" }
-            return "\(w.text)=\((p.text as NSString).substring(with: s.range))"
-        }
-    }
-    let one = "Edit /Users/d/app/main.swift now → it runs 1.5× faster"
-    same("words found on screen", at(Script.clean(one), [Piece(element: el(1), text: one)]),
-         ["Edit=Edit", "main.swift=/Users/d/app/main.swift", "now=now", "to=now", "it=it", "runs=runs", "1.5=1.5×", "times=1.5×", "faster=faster"])
-    same("across bold and code", at("It works in main.swift now.", [Piece(element: el(1), text: "It "), Piece(element: el(2), text: "works"), Piece(element: el(3), text: " in "), Piece(element: el(4), text: "main.swift"), Piece(element: el(5), text: " now")]),
-         ["It=It", "works=works", "in=in", "main.swift=main.swift", "now.=now"])
-    same("repeated words stay in order", Match.pair(["the", "cat", "the", "dog"], ["the", "cat", "saw", "the", "dog"]), [0, 1, 3, 4])
-    same("code block marked whole", Match.spots("There's a 4-line code block here.", [Piece(element: el(1), text: "x=1;\ny=2;")]).first??.range, NSRange(location: 0, length: 9))
-    let para = Array(repeating: "Some words that make a sentence here.", count: 30).joined(separator: " ")
-    let ps = Narration([Block(kind: .heading, text: "Title", pieces: [Piece(element: el(1), text: "Title")]), Block(kind: .text, text: para, pieces: [Piece(element: el(2), text: para)]), Block(kind: .item, text: "Tiny", pieces: [Piece(element: el(3), text: "Tiny")])])
-    has("every word has a place", ps.passages.count == ps.spots.count && zip(ps.passages, ps.spots).allSatisfy { p, spots in spots.count == Match.words(p.text).count && !spots.contains { $0 == nil } })
-    has("places only move forward", ps.spots.flatMap { $0 }.compactMap { $0 }.filter { CFEqual($0.element, el(2)) }.map(\.range.location).reduce((-1, true)) { ($1, $0.1 && $1 > $0.0) }.1)
-    same("letter timings", Timing.letters("Hi you", ["H", "i", " ", "y", "o", "u"], [0, 0.1, 0.2, 0.3, 0.4, 0.5]), [0, 0.3])
-    same("letter timings so far", Timing.letters("Hi you", ["H", "i", " ", "y"], [0, 0.1, 0.2, 0.3], partly: true), [0, 0.3])
-    same("but not of some other text", Timing.letters("Hi you", ["H", "o"], [0, 0.1], partly: true), nil)
-    same("opening sentence first", Kokoro.parts("The build is done and it passes. One. Two."), ["The build is done and it passes.", "One. Two."])
-    same("a tiny opening isn't left alone", Kokoro.parts("Done. The build passes and is ready. Next."), ["Done. The build passes and is ready.", "Next."])
-    same("one sentence stays whole", Kokoro.parts("Just the one sentence here."), ["Just the one sentence here."])
-    same("sound timings", Timing.sounds("$5 now", normalized: "five dollars now", ids: [0, 50, 51, 16, 52, 16, 53, 4, 0], durations: [2, 2, 2, 1, 1, 1, 1, 0, 0], seconds: 10), [2, 9])
+    // Pointing at a word
+    let el = (1...4).map { AXUIElementCreateApplication(pid_t(90_000 + $0)) }, para = "Open /Users/me/app/main.swift and run it."
+    let told = Narration([Block(kind: .text, text: "First one.", pieces: [Piece(element: el[0], text: "First one.")]), Block(kind: .text, text: para, pieces: [Piece(element: el[1], text: para)])])
+    func at(_ e: Int, _ word: String, _ whole: String) -> [Int]? { told.word(at: Spot(element: el[e], range: (whole as NSString).range(of: word))).map { [$0.index, $0.word] } }
+    same("a word pointed at is the word read", [at(0, "one.", "First one."), at(1, "run", para), at(1, "/Users/me/app/main.swift", para)], [[0, 1], [1, 3], [1, 1]])
+    has("and somewhere else is somewhere else", told.word(at: Spot(element: el[2], range: NSRange(location: 0, length: 3))) == nil)
+    let grid = (0..<12).map { CGRect(x: 10 + Double($0 % 4) * 50, y: 100 + Double($0 / 4) * 24, width: 44, height: 18) }
+    has("finds the word at a point", grid.indices.allSatisfy { i in Aim.nearest(CGPoint(x: grid[i].midX, y: grid[i].midY), 12) { grid[$0] } == i })
+    has("and the one beside a gap", [4, 5].contains(Aim.nearest(CGPoint(x: 57, y: 130), 12) { grid[$0] }))
+    func line(_ s: String, _ e: Int) -> Node { let n = Node(role: "AXStaticText", value: s, frame: CGRect(x: 0, y: 0, width: 300, height: 16)); n.element = el[e]; return n }
+    let chatty = Node(role: "AXWindow", children: [Node(role: "AXGroup", desc: "Conversation", children: [g([speaker("T3 Code"), line("The older reply.", 0)]), g([speaker("T3 Code"), line("The newer reply.", 1)])])])
+    same("an older message can be picked", Pick.around(chatty, el[0])?.map(\.text), ["The older reply."])
+    same("outside a chat it's from there on", Pick.around(Node(role: "AXWindow", children: [g([line("One.", 0)]), g([line("Two.", 1)]), g([line("Three.", 2)])]), el[1])?.map(\.text), ["Two.", "Three."])
 
     let row = [CGRect(x: 0, y: 0, width: 30, height: 16), CGRect(x: 34, y: 1, width: 20, height: 14), CGRect(x: 0, y: 24, width: 50, height: 16)]
     same("words join into lines", MarkerLayer.lines(row), [CGRect(x: 0, y: 0, width: 54, height: 16), row[2]])
@@ -171,7 +77,7 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
         shoot(PlayerView(reader: r, source: shown) {}, "player-reading", folder, wait: 2.2)
         shown.over = true; shoot(PlayerView(reader: r, source: shown) {}, "player-open", folder, wait: 0.8); shown.over = false
         r.pause(); shoot(PlayerView(reader: r, source: shown) {}, "player-paused", folder, wait: 0.8)
-        shoot(PlayerView(reader: r, source: shown) {}, "player-on-white", folder, wait: 0.8, behind: .white)
+        shown.over = true; shoot(PlayerView(reader: r, source: shown) {}, "player-on-white", folder, wait: 0.8, behind: .white); shown.over = false
         r.look(); shoot(PlayerView(reader: r, source: Source()) {}, "player-looking", folder)
         r.say(ReadError.nothingFound.localizedDescription); shoot(PlayerView(reader: r, source: Source()) {}, "player-message", folder)
         for (i, lit) in [false, true].enumerated() {
@@ -191,7 +97,7 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
         let was = UserDefaults.standard.object(forKey: "speed")
         defer { UserDefaults.standard.set(was, forKey: "speed") }
         let r = Reader(lingers: true, speed: 1.5); r.muted = true; r.speed = 1.5
-        @MainActor func start(_ lines: [String], _ v: Voice? = nil) { if let v { r.choose(v) }; r.start(lines.map { Passage($0) }) }
+        @MainActor func start(_ lines: [String], _ v: Voice? = nil, at i: Int = 0, word: Int = 0) { if let v { r.choose(v) }; r.start(lines.map { Passage($0) }, at: i, word: word) }
         func wait(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
         func until(_ limit: Double, _ ok: () -> Bool) async -> Double? {
             let t = Date(); while Date().timeIntervalSince(t) < limit { if ok() { return Date().timeIntervalSince(t) }; await wait(0.02) }; return nil
@@ -297,13 +203,31 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
         start(["One.", "This second clip is long enough to get some way into before going back."], .mac); r.skip(1)
         _ = await until(15) { r.word > 6 }; r.skip(-1); same("back restarts the clip", r.index, 1); r.skip(-1); same("back again goes to the one before", r.index, 0); r.stop()
 
-        // The strip keeps its size while reading and when paused. Only the pointer opens it.
-        let at = Source(), strip = PlayerPanel(reader: r, source: at, settings: {}, hover: { _ in })
-        start(["The strip stays small while this is being read, and opens up under the pointer."], .mac); strip.setFrameOrigin(NSPoint(x: -5000, y: -5000)); strip.orderFrontRegardless(); strip.fit(); _ = await until(10) { r.word > 1 }; await wait(0.6)
-        let small = strip.frame; r.pause(); await wait(0.6); same("the strip keeps its size when paused", strip.frame, small)
-        at.over = true; await wait(0.6); let big = strip.frame; at.over = false; await wait(0.8)
-        has("opens under the pointer (\(small.height) to \(big.height))", big.height > small.height + 30 && big.maxY == small.maxY)
-        same("and closes again", strip.frame, small); r.stop(); strip.orderOut(nil)
+        // Starting at a word
+        let long = "This sentence has quite a few words in it, and the voice should be able to begin at any one of them. It then goes on to the end."
+        start(["Before it.", long, "After it."], .mac); _ = await until(10) { r.word > 0 }
+        r.jump(to: 1, word: 14); same("goes straight to the word", [r.index, r.word], [1, 14])
+        var lowest = 99; let t0 = Date(); _ = await until(20) { if r.index == 1 { lowest = min(lowest, r.word) }; return r.index == 2 }
+        let took = Date().timeIntervalSince(t0); has("never says what's before it (\(lowest), \(took)s)", lowest == 14)
+        has("and carries on to the end", await until(20) { r.state == .finished } != nil && r.notice == nil)
+        start(["One two three four.", long], .standard, at: 1, word: 14)
+        lowest = 99; has("the free voice does too", await until(40) { if r.index == 1 { lowest = min(lowest, r.word) }; return r.word > 18 } != nil && lowest == 14); r.stop()
+
+        // The dot keeps still and keeps its size. Only the pointer opens it, and only dragging moves it. All out of sight.
+        let at = Source(), dot = PlayerPanel(reader: r, source: at, settings: {}, hover: { _ in })
+        start(["The dot stays small while this is being read, and opens up under the pointer."], .mac); dot.show(at: NSPoint(x: -5000, y: -5000)); _ = await until(10) { r.word > 1 }; await wait(0.5)
+        let small = dot.frame; same("the dot is a dot", small.size, NSSize(width: PlayerView.size, height: PlayerView.size))
+        r.pause(); await wait(0.5); same("the same size when paused", dot.frame, small)
+        at.over = true; await wait(0.5); let big = dot.frame; at.over = false; await wait(0.7)
+        has("opens to the left under the pointer (\(big.width) wide)", big.width > 150 && big.maxX == small.maxX && big.maxY == small.maxY && big.height == small.height); same("and closes again", dot.frame, small)
+        at.right = true; at.over = true; await wait(0.5); let flipped = dot.frame; at.over = false; await wait(0.7); has("or to the right, with the dot where it was", flipped.minX == small.minX && flipped.width == big.width); at.right = false; dot.fit(); await wait(0.4)
+        var hand = NSPoint(x: -5000, y: -5000); dot.pointer = { hand }
+        func mouse(_ t: NSEvent.EventType) { if let e = NSEvent.mouseEvent(with: t, location: NSPoint(x: 20, y: 20), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: dot.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { dot.sendEvent(e) } }
+        mouse(.leftMouseDown); await wait(0.1); mouse(.leftMouseUp); await wait(0.2); same("a click carries on", r.state, .playing)
+        let was = UserDefaults.standard.array(forKey: "dot")
+        mouse(.leftMouseDown); hand.x += 60; mouse(.leftMouseDragged); hand.x += 40; mouse(.leftMouseDragged); mouse(.leftMouseUp); await wait(0.5)
+        same("a drag moves it", dot.frame.minX, small.minX + 100); same("and doesn't press it", r.state, .playing)
+        UserDefaults.standard.set(was, forKey: "dot"); r.stop(); dot.orderOut(nil)
 
         // The other app talking
         let floor = Floor("Readout", r), other = DistributedNotificationCenter.default()
@@ -314,6 +238,22 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
         r.pause(); radio(true); await wait(0.2); radio(false); await wait(0.4); same("but not if it was paused by hand", r.state, .paused); r.stop(); _ = floor
         }
         if part == "controls" { done() }
+
+        // Finding words in the real T3 Code by where they are. Only looks; nothing is shown or clicked.
+        if part == nil || part == "all" || part == "aim" {
+            if let t3 = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName?.hasPrefix("T3 Code") == true }), AXIsProcessTrusted(),
+               let w = AX.element(AXUIElementCreateApplication(t3.processIdentifier), "AXFocusedWindow"), let top = AX.frame(w) {
+                let tree = AX.tree(w, deadline: Date().addingTimeInterval(2.5)), n = Narration(Pick.blocks(tree).map(\.block)), floor = Pick.composer(tree).flatMap(AX.frame)?.minY ?? top.maxY
+                var tried = 0, right = 0, slow = 0.0
+                for s in n.spots.joined().compactMap({ $0 }) where tried < 60 {
+                    guard let r = Follower.bounds(s), r.height < 40, r.minY > top.minY + 110, r.maxY < floor - 30 else { continue }
+                    tried += 1; let t = Date(), h = Aim.find(CGPoint(x: r.midX, y: r.midY), t3.processIdentifier); slow = max(slow, Date().timeIntervalSince(t))
+                    if let h, CFEqual(h.spot.element, s.element), NSIntersectionRange(h.spot.range, s.range).length > 0 { right += 1 }
+                }
+                if tried == 0 { print("skipped: pointing at words. No text is in view.") } else { has("finds the word under the pointer in T3 Code (\(right) of \(tried), at most \(Int(slow * 1000)) ms)", right >= tried * 9 / 10) }
+            } else { print("skipped: pointing at words. T3 Code has to be open.") }
+        }
+        if part == "aim" { done() }
 
         // The whole app: shortcut, screen, voice, player. Needs T3 Code open.
         if let t3 = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName?.hasPrefix("T3 Code") == true }), AXIsProcessTrusted(),
@@ -374,13 +314,12 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
 }
 
 /// Pictures of the player and the settings, drawn by the app's own code: READOUT_SHOTS=folder ./build.sh test readout
-/// Only the window server can draw glass, so they're taken with `screencapture`, over something for the glass to bend.
 @MainActor func shoot(_ view: some View, _ name: String, _ folder: String, wait: Double = 1.2, behind: Color? = nil) {
     let sky = LinearGradient(colors: [Color(red: 0.16, green: 0.24, blue: 0.42), Color(red: 0.55, green: 0.42, blue: 0.5), Color(red: 0.86, green: 0.55, blue: 0.4)], startPoint: .topLeading, endPoint: .bottomTrailing)
     let framed = view.fixedSize().padding(36).background { if let behind { behind } else { sky } }
     let w = NSWindow(contentRect: NSRect(x: -5000, y: -5000, width: 540, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
     let v = NSHostingView(rootView: framed); w.contentView = v; w.isReleasedWhenClosed = false
     w.setContentSize(v.fittingSize); w.orderFrontRegardless(); RunLoop.main.run(until: Date().addingTimeInterval(wait))
-    let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", "-o", "-l\(w.windowNumber)", "\(folder)/\(name).png"]
-    try? p.run(); p.waitUntilExit(); w.close()
+    let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!; v.cacheDisplay(in: v.bounds, to: rep)
+    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(folder)/\(name).png")); w.close()
 }

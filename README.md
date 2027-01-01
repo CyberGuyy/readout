@@ -1,12 +1,12 @@
 # Readout
 
-Press **Option + R** and Readout reads the message in front of you aloud, marking each word as it goes. Follow along in the floating player or switch apps and keep listening.
+Press **Option + R** and Readout reads the message in front of you aloud, marking each word as it goes. Follow along on the page, or switch apps and keep listening.
 
-![Readout player showing the word being spoken and the playback controls](assets/player.png)
+![Readout's player: a small round button with a progress ring, and the controls that come out beside it](assets/player.png)
 
 Select a passage to hear just that part. Otherwise Readout looks for the latest visible reply in a chat, or an older one if you’ve scrolled back and it fills the window. Elsewhere it looks for the main text of the window.
 
-Press **Option + R** again to pause. Click a section of the progress bar to hear it again.
+Press **Option + R** again to pause. Point at the dot to go back, skip or change the speed.
 
 **Dive Radio** is a small window where OpenAI’s Skydive can type to speak to you, take notes and write files.
 
@@ -33,7 +33,11 @@ The first build downloads FluidAudio into `vendor/` and creates a local signing 
 2. Select a sentence on this page and press **Option + R** or click Readout in the menu bar.
 3. If an app hides its text, you can turn on **Screen Recording** in the same settings. Readout recognises text from a picture of that window. The picture stays on your Mac.
 
-Readout can also mark words in the original window if the app tells it where they are. Some apps only give it the paragraph. For selections and text recognised from pictures, follow along in the player. Change the marker in the original window or turn it off in **Settings → Follow along**.
+The player is one small dot, and its ring shows how far along it is. Click it to pause, point at it for the other controls, and drag it wherever you like.
+
+To read from a different word, hold **Option** while Readout is active and click the word. In a chat, that works on older messages too.
+
+Readout marks each word in the original window if the app tells it where they are. Some apps only give it the paragraph. Selections and text recognised from pictures are read without a marker. Change the marker or turn it off in **Settings → Follow along**.
 
 Readout reads up to 20,000 characters at a time. It shortens links and file paths and announces long code blocks without reading them line by line.
 

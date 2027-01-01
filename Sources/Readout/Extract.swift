@@ -139,6 +139,9 @@ enum Pick {
         return nil
     }
 
+    /// A chat's message box, which floats over the end of the chat.
+    static func composer(_ root: Node) -> AXUIElement? { first(root) { $0.role == "AXTextArea" && $0.frame.minY > root.frame.midY }?.element }
+
     static func rawText(_ n: Node) -> String {
         if n.role == "AXStaticText" { return n.value.isEmpty ? n.desc : n.value }
         if n.role == "AXListMarker" { return n.value.isEmpty ? n.title : n.value }
@@ -435,7 +438,7 @@ func capture(app: NSRunningApplication) async throws -> Capture {
             let chat = Pick.conversation(t)
             if let s = AX.selection(app: ax, tree: t, chat: chat != nil) { return Capture(blocks: Pick.plain(s), source: "selection") }
             // Anything else in a chat is tool calls or the message box, so there's no falling back to those.
-            if let b = chat { if b.isEmpty { throw ReadError.noReply }; return Capture(blocks: b, source: "message", composer: Pick.first(t) { $0.role == "AXTextArea" && $0.frame.minY > t.frame.midY }?.element) }
+            if let b = chat { if b.isEmpty { throw ReadError.noReply }; return Capture(blocks: b, source: "message", composer: Pick.composer(t)) }
             if let b = Pick.largeTextArea(t) { return Capture(blocks: b, source: "text area") }
             if let b = Pick.mainText(t), b.reduce(0, { $0 + $1.text.count }) > 40 { return Capture(blocks: b, source: "window") }
             return nil

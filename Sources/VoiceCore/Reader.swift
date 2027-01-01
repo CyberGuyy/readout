@@ -13,7 +13,17 @@ import SwiftUI
     var length: Double { parts.reduce(0) { $0 + Double($1.frameLength) } / 24_000 }
     var settled: Bool { done || problem != nil }
     /// Half a second in hand covers the gaps between pieces arriving.
-    func ready(at speed: Double) -> Bool { done || length * self.speed / speed >= 0.5 }
+    func ready(at speed: Double, word: Int) -> Bool {
+        if done { return true }
+        guard word > 0 else { return length * self.speed / speed >= 0.5 }
+        return begins(word).map { (length - $0) * self.speed / speed >= 0.5 } ?? false
+    }
+    /// How many seconds in a word starts, a touch early so its first sound isn't cut. Nil until that's known.
+    func begins(_ word: Int) -> Double? {
+        guard word > 0 else { return 0 }
+        guard let t = times, t.indices.contains(word), t[word].isFinite else { return done ? 0 : nil }
+        return max(0, t[word] - 0.04)
+    }
 }
 
 @MainActor package final class Reader: ObservableObject {
@@ -48,6 +58,7 @@ import SwiftUI
     private var ticker: Timer?
     private var playing: Clip?
     private var queued = 0.0, gap = 0.0   // frames given to the player, and frames it spent waiting for more
+    private var opening = 0.0             // seconds of the current clip passed over, to start at a later word
     package var waited: Double { gap / 24_000 }           // seconds of the current clip spent waiting for more of it, for the checks
     private var warmed = false, lineOpened = Date.distantPast, rest: DispatchWorkItem?
     private let engine = AVAudioEngine(), node = AVAudioPlayerNode(), stretch = AVAudioUnitTimePitch()
@@ -128,7 +139,7 @@ import SwiftUI
 
     // MARK: Controls
 
-    package func start(_ new: [Passage]) { begin(new, with: nil) }
+    package func start(_ new: [Passage], at i: Int = 0, word: Int = 0) { begin(new, with: nil, at: i, word: word) }
     /// Says it now, or after whatever is still being said.
     package func add(_ new: [Passage]) {
         guard !new.isEmpty else { return }
@@ -140,7 +151,7 @@ import SwiftUI
         if engine.isRunning, playing != nil { node.play(); state = .playing } else { play(from: index) }
     }
     package func toggle() { state == .playing ? pause() : state == .finished ? play(from: 0) : resume() }
-    package func jump(to i: Int) { if queue.indices.contains(i) { play(from: i) } }
+    package func jump(to i: Int, word: Int = 0) { if queue.indices.contains(i) { play(from: i, word: word) } }
     package func skip(_ by: Int) {
         guard !queue.isEmpty else { return }
         // Like any player: the first press goes back to the start of this bit, the next to the one before.
@@ -153,9 +164,9 @@ import SwiftUI
     package func nudge(_ by: Double) { speed = min(max(((speed + by) * 10).rounded() / 10, Self.speedRange.lowerBound), Self.speedRange.upperBound) }
 
     private func clear() { halt(); cache.values.forEach { $0.filling?.cancel() }; cache = [:]; queue = []; index = 0; word = 0; trying = nil; notice = nil }
-    private func begin(_ new: [Passage], with v: Voice?) {
+    private func begin(_ new: [Passage], with v: Voice?, at i: Int = 0, word: Int = 0) {
         clear(); trying = v; queue = new
-        new.isEmpty ? stop() : play(from: 0)
+        new.isEmpty ? stop() : play(from: min(i, new.count - 1), word: word)
     }
     private func halt() { run?.cancel(); run = nil; ticker?.invalidate(); node.stop(); playing = nil; heard() }
     private func finish() {
@@ -167,23 +178,24 @@ import SwiftUI
 
     // MARK: Playback
 
-    private func play(from i: Int) {
+    private func play(from i: Int, word first: Int = 0) {
         halt()
-        index = i; word = 0; state = .playing
+        index = i; word = first; state = .playing
         run = Task { [weak self] in
             var at = i
             while let self, !Task.isCancelled, at < self.queue.count {   // the queue can grow while this runs
-                self.index = at; self.word = 0
+                let from = at == i ? first : 0
+                self.index = at; self.word = from
                 let clip = self.fetch(at); clip.wanted = true
                 for ahead in 1...3 where at + ahead < self.queue.count { _ = self.fetch(at + ahead) }
                 do {
-                    while !clip.ready(at: self.speed) {
+                    while !clip.ready(at: self.speed, word: from) {
                         if let p = clip.problem { throw p }
                         try await Task.sleep(for: .milliseconds(10))
                     }
                     if Task.isCancelled { return }
                     self.notice = clip.fellBack
-                    try await self.sound(clip)
+                    try await self.sound(clip, from: clip.begins(from) ?? 0)
                 } catch {
                     if !Task.isCancelled { self.say(error.localizedDescription) }
                     return
@@ -194,27 +206,37 @@ import SwiftUI
         }
     }
 
-    private func sound(_ clip: Clip) async throws {
+    private func sound(_ clip: Clip, from seconds: Double) async throws {
         if !engine.isRunning { engine.prepare(); try engine.start() }
         playing = clip; started = Date()
         applySpeed()
         node.stop()   // restarts the player's clock, which the word marker reads
-        queued = 0; gap = 0
+        queued = 0; gap = 0; opening = seconds
         tick()
-        var next = 0
+        var next = 0, skip = Int(seconds * 24_000), begun = false
+        /// What's left of a piece once the part before the first word is taken off.
+        func rest(_ b: AVAudioPCMBuffer, last: Bool = false) -> AVAudioPCMBuffer? {
+            let n = Int(b.frameLength), off = last ? min(skip, n - 1) : skip
+            if off <= 0 { return b }
+            skip -= min(off, n)
+            guard off < n, let c = AVAudioPCMBuffer(pcmFormat: b.format, frameCapacity: AVAudioFrameCount(n - off)) else { return last ? b : nil }
+            c.frameLength = AVAudioFrameCount(n - off)
+            c.floatChannelData![0].update(from: b.floatChannelData![0] + off, count: n - off)
+            return c
+        }
+        func go() { if !begun, state == .playing { begun = true; node.play() } }
         while !(clip.done && next == clip.parts.count - 1) {
             if next < clip.parts.count {
-                let b = clip.parts[next]; next += 1
-                push(b) {}
-                if next == 1, state == .playing { node.play() }
+                let b = rest(clip.parts[next]); next += 1
+                if let b { push(b) {}; go() }
             } else {
                 if let p = clip.problem { throw p }
                 try await Task.sleep(for: .milliseconds(10)); try Task.checkCancellation()
             }
         }
         await withCheckedContinuation { (over: CheckedContinuation<Void, Never>) in
-            push(clip.parts[next]) { over.resume() }
-            if next == 0, state == .playing { node.play() }
+            push(rest(clip.parts[next], last: true)!) { over.resume() }
+            go()
         }
     }
 
@@ -310,7 +332,7 @@ import SwiftUI
             MainActor.assumeIsolated {
                 guard let self else { return }
                 if self.state == .playing, let t = self.clock {
-                    let heard = min(t - self.gap, self.queued) / 24_000 - (late - 0.04) * self.speed / clip.speed
+                    let heard = self.opening + min(t - self.gap, self.queued) / 24_000 - (late - 0.04) * self.speed / clip.speed
                     // Until the times are known, go by how long this much text usually takes.
                     let starts = clip.times ?? Timing.guess(text, clip.done ? clip.length : max(clip.length, Double(text.count) / 15 / clip.speed))
                     let now = max(0, (starts.firstIndex { $0 > heard } ?? starts.count) - 1)

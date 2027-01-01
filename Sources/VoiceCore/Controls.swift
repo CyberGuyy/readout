@@ -4,6 +4,7 @@ import SwiftUI
 
 package enum Look {
     package static var accent = Color.white, ink = Color.black
+    package static var on: Color?   // switches, if the accent is too pale for their white knob
 }
 
 package struct IconButton: View {
@@ -16,7 +17,7 @@ package struct IconButton: View {
                 .frame(width: 28, height: 28).contentShape(Rectangle())
                 .background(Circle().fill(.white.opacity(over ? 0.12 : 0)))
         }
-        .buttonStyle(Press()).foregroundStyle(.white.opacity(over ? 1 : 0.8))
+        .buttonStyle(Press()).foregroundStyle(.white)
         .onHover { over = $0 }.help(label).accessibilityLabel(label)
     }
 }
@@ -211,7 +212,7 @@ package struct SettingsFrame<Page: View>: View {
     package var body: some View {
         VStack(spacing: 22) { Tabs(tabs, at: $at).padding(.top, 12); page }
             .foregroundStyle(.white).frame(width: 520).fixedSize(horizontal: false, vertical: true)
-            .background { ZStack { Frost(); Look.ink.opacity(0.62) }.ignoresSafeArea() }.tint(Look.accent).environment(\.colorScheme, .dark)
+            .background { ZStack { Frost(); Look.ink.opacity(0.62) }.ignoresSafeArea() }.tint(Look.on ?? Look.accent).environment(\.colorScheme, .dark)
     }
 }
 

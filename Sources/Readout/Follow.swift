@@ -111,7 +111,7 @@ struct Cue { let words: [Spot]; let at: Int; let paused: Bool; var spot: Spot { 
         return seen.isNull || seen.height <= 8 ? nil : (seen, window)
     }
 
-    nonisolated private static func bounds(_ s: Spot) -> CGRect? {
+    nonisolated static func bounds(_ s: Spot) -> CGRect? {
         var range = CFRange(location: s.range.location, length: s.range.length), out: AnyObject?, r = CGRect.zero
         guard AXUIElementCopyParameterizedAttributeValue(s.element, "AXBoundsForRange" as CFString, AXValueCreate(.cfRange, &range)!, &out) == .success,
               let out, CFGetTypeID(out) == AXValueGetTypeID() else { return nil }

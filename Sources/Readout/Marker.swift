@@ -55,7 +55,7 @@ final class MarkerLayer: CALayer {
         let now = s.words[s.at]
         last = (s, style)
 
-        let color = NSColor(Look.accent), strength: Float = s.paused ? 0.45 : 1
+        let color = NSColor(white: 0.68, alpha: 1), strength: Float = s.paused ? 0.45 : 1
         func rounded(_ rects: [CGRect], _ radius: CGFloat) -> CGPath {
             let p = CGMutablePath()
             for r in rects where r.width > 0 && r.height > 0 { let k = min(radius, r.width / 2, r.height / 2); p.addRoundedRect(in: r, cornerWidth: k, cornerHeight: k) }
@@ -73,7 +73,7 @@ final class MarkerLayer: CALayer {
         guard s.exact else {   // only the paragraph is known, so every look becomes a frame around it
             let r = now.insetBy(dx: -8, dy: -6)
             set(dim, style == .spotlight ? hole([r], s.window) : nil, .black.withAlphaComponent(0.55))
-            set(wide, style == .spotlight ? nil : rounded([r], 10), color.withAlphaComponent(0.13))
+            set(wide, style == .spotlight ? nil : rounded([r], 10), color.withAlphaComponent(0.18))
             set(word, nil, color)
             return
         }
@@ -91,8 +91,8 @@ final class MarkerLayer: CALayer {
             set(wide, rounded(Self.lines(Array(s.words[0...s.at])).map { $0.insetBy(dx: -2, dy: -2) }, 4), color.withAlphaComponent(0.34))
         case .sentence:
             set(dim, nil, .black)
-            set(wide, rounded(Self.lines(s.words).map { $0.insetBy(dx: -4, dy: -3) }, 6), color.withAlphaComponent(0.14))
-            set(word, rounded([soft], 5), color.withAlphaComponent(0.36))
+            set(wide, rounded(Self.lines(s.words).map { $0.insetBy(dx: -4, dy: -3) }, 6), color.withAlphaComponent(0.2))
+            set(word, rounded([soft], 5), color.withAlphaComponent(0.38))
         case .spotlight:
             // Tall enough for wrapped lines to join up, narrow enough to leave the next sentence dim.
             let lit = Self.lines(s.words).map { $0.insetBy(dx: -4, dy: -$0.height * 0.3) }
