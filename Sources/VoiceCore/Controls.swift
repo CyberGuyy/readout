@@ -154,26 +154,40 @@ private struct VoiceRow: View {
     }
 }
 
-/// The voice in use, big, with the two things to do with it: hear it, and set how fast it talks.
+/// The voice in use, big, with what there is to do with it: hear it, set how fast it talks, and change its model.
 private struct CurrentVoice: View {
     @ObservedObject var reader: Reader
     var body: some View {
-        let playing = reader.trying?.id == reader.voice.id
-        HStack(spacing: 14) {
-            Button { reader.sample(reader.voice) } label: {
-                Image(systemName: playing ? "stop.fill" : "play.fill").font(.system(size: 17, weight: .bold)).contentTransition(.symbolEffect(.replace))
-                    .foregroundStyle(Look.ink).frame(width: 48, height: 48).background(Circle().fill(Look.accent)).contentShape(Circle())
-            }.buttonStyle(Press()).accessibilityLabel(playing ? "Stop" : "Hear \(reader.voice.name)")
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+        let playing = reader.trying?.id == reader.voice.id, models = reader.voice.onEachModel
+        VStack(spacing: 18) {
+            HStack(spacing: 14) {
+                Button { reader.sample(reader.voice) } label: {
+                    Image(systemName: playing ? "stop.fill" : "play.fill").font(.system(size: 17, weight: .bold)).contentTransition(.symbolEffect(.replace))
+                        .foregroundStyle(Look.ink).frame(width: 48, height: 48).background(Circle().fill(Look.accent)).contentShape(Circle())
+                }.buttonStyle(Press()).accessibilityLabel(playing ? "Stop" : "Hear \(reader.voice.name)")
+                VStack(alignment: .leading, spacing: 2) {
                     Text(reader.voice.name).font(.system(size: 22, weight: .semibold))
-                    Text(reader.voice.modelName).font(.system(size: 14, weight: .medium))
-                }
-                Text(reader.voice.note.isEmpty ? reader.voice.engine.name : reader.voice.note).font(.system(size: 13)).foregroundStyle(.white.opacity(0.8))
-            }.lineLimit(1)
-            Spacer(minLength: 12)
-            SpeedStepper(reader: reader).padding(4).glassEffect(.regular, in: Capsule())
+                    Text(reader.voice.note.isEmpty ? reader.voice.engine.name : reader.voice.note).font(.system(size: 13)).foregroundStyle(.white.opacity(0.8))
+                }.lineLimit(1)
+                Spacer(minLength: 12)
+                SpeedStepper(reader: reader).padding(4).glassEffect(.regular, in: Capsule())
+            }
+            Choice("Model", models.map(\.modelName), at: Binding { models.firstIndex { $0.id == reader.voice.id } ?? 0 } set: { reader.choose(models[$0]) })
         }
+    }
+}
+
+/// A few named options on one line. With only one there's nothing to switch, but the line stays, so the window keeps its size.
+private struct Choice: View {
+    let title: String, names: [String]
+    @Binding var at: Int
+    init(_ title: String, _ names: [String], at: Binding<Int>) { self.title = title; self.names = names; _at = at }
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(title); Spacer(minLength: 0)
+            if names.count > 1 { Tabs(names, at: $at) } else { Text(names.first ?? "") }
+        }.font(.system(size: 13, weight: .semibold)).frame(height: 40)
+            .accessibilityElement(children: .contain).accessibilityLabel(title)
     }
 }
 
@@ -205,11 +219,7 @@ package struct VoicePage: View {
     package var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             CurrentVoice(reader: reader).padding(.horizontal, 24)
-            HStack(spacing: 12) {
-                Text("Sort by").font(.system(size: 13, weight: .semibold))
-                Spacer(minLength: 0)
-                Tabs(Voice.orders, at: $order)
-            }.padding(.horizontal, 24).accessibilityElement(children: .contain).accessibilityLabel("Sort by")
+            Choice("Sort by", Voice.orders, at: $order).padding(.horizontal, 24)
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     ForEach(Self.groups, id: \.0) { title, engine in

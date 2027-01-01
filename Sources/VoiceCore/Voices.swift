@@ -20,21 +20,23 @@ package struct Voice: Identifiable, Hashable, Codable {
         package var name: String { switch self { case .kokoro: "Kokoro"; case .eleven: "ElevenLabs"; case .grok: "Grok"; case .mac: "The Mac's voice" } }
     }
     /// The ElevenLabs models a voice can speak with. They cost the same.
-    package enum Model: String, Codable { case turbo = "eleven_v4_turbo", flash = "eleven_flash_v2_5" }
+    package enum Model: String, Codable, CaseIterable { case turbo = "eleven_v4_turbo", flash = "eleven_flash_v2_5"
+        var name: String { self == .turbo ? "v4 Turbo" : "Flash v2.5" }
+    }
     package let engine: Engine, key: String, name: String, note: String, model: Model?
     package init(engine: Engine, key: String, name: String, note: String, model: Model? = nil) {
         self.engine = engine; self.key = key; self.name = name; self.note = note; self.model = model ?? Self.usual(engine, key)
     }
-    /// Voices chosen before 2.6 were saved without a model, so they keep the one they had.
+    /// Voices chosen before 2.7 were saved without a model, so they keep the one they had.
     package init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(engine: try c.decode(Engine.self, forKey: .engine), key: try c.decode(String.self, forKey: .key), name: try c.decode(String.self, forKey: .name),
                   note: try c.decode(String.self, forKey: .note), model: try c.decodeIfPresent(Model.self, forKey: .model))
     }
     package var id: String { "\(engine.rawValue):\(key)" + (model.map { ":\($0.rawValue)" } ?? "") }
-    /// What to call the model beside the voice's name. The Mac's voice hasn't got one.
+    /// What to call the model beside the voice's name.
     package var modelName: String {
-        switch engine { case .kokoro: "Kokoro"; case .eleven: model == .turbo ? "v4 Turbo" : "Flash v2.5"; case .grok: "Grok"; case .mac: "" }
+        switch engine { case .kokoro: "Kokoro"; case .eleven: model?.name ?? ""; case .grok: "Grok"; case .mac: "macOS" }
     }
     /// The orders the list can be in, as they're named in Settings.
     package static let orders = ["Best first", "Name", "Model"]
@@ -48,15 +50,13 @@ package struct Voice: Identifiable, Hashable, Codable {
         default: return list
         }
     }
-    /// The voices that stayed easy to understand on Eleven v4 Turbo, fast and in noise, so they're only offered on that.
-    /// The rest came out worse or weren't compared on both, so they're offered on both.
+    /// The voices that stayed easy to understand on Eleven v4 Turbo, fast and in noise, so that's what they were on
+    /// before there was a choice. The rest came out worse or weren't compared on both, and were on Flash.
     package static let river = "SAz9YHcvj6GT2YYXdXww", sarah = "EXAVITQu4vr4xnSDxMaL", bill = "pqHfZKP75CvOlQylNhV4", adam = "pNInz6obpgDQGcFmaJgB", george = "JBFqnCBsd6RMkjVDRZzb"
     private static let settled = [river, sarah, bill, adam, george]
     private static func usual(_ engine: Engine, _ key: String) -> Model? { engine != .eleven ? nil : settled.contains(key) ? .turbo : .flash }
-    /// The same voice on each model it's offered on, newest first.
-    var onEachModel: [Voice] {
-        (Self.settled.contains(key) ? [.turbo] : [Model.turbo, .flash]).map { Voice(engine: engine, key: key, name: name, note: note, model: $0) }
-    }
+    /// The same voice on each model it can use, newest first. Only ElevenLabs has more than one.
+    package var onEachModel: [Voice] { engine == .eleven ? Model.allCases.map { Voice(engine: engine, key: key, name: name, note: note, model: $0) } : [self] }
     /// v4 Turbo accepts a speed but ignores it, so the player does all of the speeding up.
     var speeds: ClosedRange<Double> { model == .turbo ? 1...1 : engine.speeds }
 
