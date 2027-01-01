@@ -19,15 +19,46 @@ package struct Voice: Identifiable, Hashable, Codable {
         }
         package var name: String { switch self { case .kokoro: "Kokoro"; case .eleven: "ElevenLabs"; case .grok: "Grok"; case .mac: "The Mac's voice" } }
     }
-    package let engine: Engine, key: String, name: String, note: String
-    package init(engine: Engine, key: String, name: String, note: String) { self.engine = engine; self.key = key; self.name = name; self.note = note }
-    package var id: String { "\(engine.rawValue):\(key)" }
-    /// The voices that stayed easy to understand on Eleven v4 Turbo, fast and in noise. It costs the same as Flash.
-    /// The rest came out worse or weren't compared on both, so they stay on Flash.
+    /// The ElevenLabs models a voice can speak with. They cost the same.
+    package enum Model: String, Codable { case turbo = "eleven_v4_turbo", flash = "eleven_flash_v2_5" }
+    package let engine: Engine, key: String, name: String, note: String, model: Model?
+    package init(engine: Engine, key: String, name: String, note: String, model: Model? = nil) {
+        self.engine = engine; self.key = key; self.name = name; self.note = note; self.model = model ?? Self.usual(engine, key)
+    }
+    /// Voices chosen before 2.6 were saved without a model, so they keep the one they had.
+    package init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(engine: try c.decode(Engine.self, forKey: .engine), key: try c.decode(String.self, forKey: .key), name: try c.decode(String.self, forKey: .name),
+                  note: try c.decode(String.self, forKey: .note), model: try c.decodeIfPresent(Model.self, forKey: .model))
+    }
+    package var id: String { "\(engine.rawValue):\(key)" + (model.map { ":\($0.rawValue)" } ?? "") }
+    /// What to call the model beside the voice's name. The Mac's voice hasn't got one.
+    package var modelName: String {
+        switch engine { case .kokoro: "Kokoro"; case .eleven: model == .turbo ? "v4 Turbo" : "Flash v2.5"; case .grok: "Grok"; case .mac: "" }
+    }
+    /// The orders the list can be in, as they're named in Settings.
+    package static let orders = ["Best first", "Name", "Model"]
+    package static func sorted(_ list: [Voice], by order: Int) -> [Voice] {
+        func before(_ a: Voice, _ b: Voice) -> Bool { a.name.localizedStandardCompare(b.name) == .orderedAscending }
+        // Voices that tie stay as they came, which is newest model first.
+        let named = { list.enumerated().sorted { before($0.element, $1.element) || (!before($1.element, $0.element) && $0.offset < $1.offset) }.map(\.element) }
+        switch order {
+        case 1: return named()
+        case 2: let all = named(); return all.filter { $0.model != .flash } + all.filter { $0.model == .flash }
+        default: return list
+        }
+    }
+    /// The voices that stayed easy to understand on Eleven v4 Turbo, fast and in noise, so they're only offered on that.
+    /// The rest came out worse or weren't compared on both, so they're offered on both.
     package static let river = "SAz9YHcvj6GT2YYXdXww", sarah = "EXAVITQu4vr4xnSDxMaL", bill = "pqHfZKP75CvOlQylNhV4", adam = "pNInz6obpgDQGcFmaJgB", george = "JBFqnCBsd6RMkjVDRZzb"
-    package var turbo: Bool { engine == .eleven && [Self.river, Self.sarah, Self.bill, Self.adam, Self.george].contains(key) }
+    private static let settled = [river, sarah, bill, adam, george]
+    private static func usual(_ engine: Engine, _ key: String) -> Model? { engine != .eleven ? nil : settled.contains(key) ? .turbo : .flash }
+    /// The same voice on each model it's offered on, newest first.
+    var onEachModel: [Voice] {
+        (Self.settled.contains(key) ? [.turbo] : [Model.turbo, .flash]).map { Voice(engine: engine, key: key, name: name, note: note, model: $0) }
+    }
     /// v4 Turbo accepts a speed but ignores it, so the player does all of the speeding up.
-    var speeds: ClosedRange<Double> { turbo ? 1...1 : engine.speeds }
+    var speeds: ClosedRange<Double> { model == .turbo ? 1...1 : engine.speeds }
 
     package static let kokoro: [Voice] = [
         ("bm_george", "George", "British, measured"), ("am_michael", "Michael", "American, calm"), ("bm_fable", "Fable", "British, storyteller"),
@@ -42,10 +73,11 @@ package struct Voice: Identifiable, Hashable, Codable {
 }
 
 package enum VoiceError: LocalizedError {
-    case rejectedKey(String), noCredit(String), busy(String, Int), noAudio(String), onlyEnglish
+    case rejectedKey(String), notAllowed(String), noCredit(String), busy(String, Int), noAudio(String), onlyEnglish
     package var errorDescription: String? {
         switch self {
         case .rejectedKey(let n): "\(n) didn't accept the key"
+        case .notAllowed(let n): "The \(n) key isn't allowed to do that"
         case .noCredit(let n): "\(n) is out of credit"
         case .busy(let n, let c): "\(n) isn't answering (\(c))"
         case .noAudio(let n): "\(n) sent back no sound"
@@ -168,6 +200,7 @@ private func check(_ http: HTTPURLResponse, _ name: String, _ data: Data) throws
     switch http.statusCode {
     case 200: return
     case 400 where name == "Grok": throw VoiceError.rejectedKey(name)   // xAI answers 400 to a malformed key
+    case 401 where String(decoding: data, as: UTF8.self).contains("missing_permissions"): throw VoiceError.notAllowed(name)
     case 401: throw String(decoding: data, as: UTF8.self).contains("quota") ? VoiceError.noCredit(name) : VoiceError.rejectedKey(name)
     case 402, 403: throw VoiceError.noCredit(name)
     case let c: throw VoiceError.busy(name, c)
@@ -199,6 +232,20 @@ package enum Eleven {
         return nil
     }()
 
+    /// How much of the plan is used, by everything on the account and not only these apps.
+    package struct Plan: Decodable, Equatable {
+        package let used: Int, limit: Int, resets: Double?
+        private enum CodingKeys: String, CodingKey { case used = "character_count", limit = "character_limit", resets = "next_character_count_reset_unix" }
+        var part: Double { limit > 0 ? min(1, max(0, Double(used) / Double(limit))) : 1 }
+        package var told: String {
+            "\(max(0, limit - used).formatted()) of \(limit.formatted()) credits left" + (resets.map { ", back to full on " + Date(timeIntervalSince1970: $0).formatted(.dateTime.day().month(.wide)) } ?? "")
+        }
+    }
+    static func plan() async throws -> Plan? {
+        guard let key else { return nil }
+        return try JSONDecoder().decode(Plan.self, from: try await send(try request("https://api.elevenlabs.io/v1/user/subscription", ["xi-api-key": key]), "ElevenLabs").0)
+    }
+
     static func voices() async throws -> [Voice] {
         guard let key else { return [] }
         let (d, _) = try await send(try request("https://api.elevenlabs.io/v1/voices", ["xi-api-key": key]), "ElevenLabs")
@@ -208,15 +255,15 @@ package enum Eleven {
             let parts = full.components(separatedBy: " - "), mine = v["category"] as? String != "premade"
             let note = id == Voice.bill ? "Clearest, crisp and deeper" : id == Voice.river ? "Very clear, light and relaxed" : parts.count > 1 ? parts.dropFirst().joined(separator: " ") : (mine ? "Your own voice" : "")
             return (mine, Voice(engine: .eleven, key: id, name: parts[0], note: note))
-        }.sorted { ($0.1.key == Voice.bill ? 0 : $0.1.key == Voice.river ? 1 : $0.0 ? 2 : 3, $0.1.name) < ($1.1.key == Voice.bill ? 0 : $1.1.key == Voice.river ? 1 : $1.0 ? 2 : 3, $1.1.name) }.map(\.1)
+        }.sorted { ($0.1.key == Voice.bill ? 0 : $0.1.key == Voice.river ? 1 : $0.0 ? 2 : 3, $0.1.name) < ($1.1.key == Voice.bill ? 0 : $1.1.key == Voice.river ? 1 : $1.0 ? 2 : 3, $1.1.name) }.flatMap(\.1.onEachModel)
     }
 
     /// Hands over the sound as it's made: the first of it comes in about 0.2 seconds, the whole of it in about 1.5.
     /// `before` and `after` are the neighbouring lines. They aren't spoken or charged for; they tell the voice
     /// that a short heading or bullet belongs to something bigger, so it keeps the right tone.
-    package static func stream(_ text: String, voice: String, turbo: Bool, speed: Double, before: String?, after: String?, got: @MainActor (Snippet) -> Void) async throws {
+    package static func stream(_ text: String, voice: String, model: Voice.Model, speed: Double, before: String?, after: String?, got: @MainActor (Snippet) -> Void) async throws {
         guard let key else { throw VoiceError.rejectedKey("ElevenLabs") }
-        var body: [String: Any] = ["text": text, "model_id": turbo ? "eleven_v4_turbo" : "eleven_flash_v2_5", "voice_settings": ["speed": speed, "stability": 0.5, "similarity_boost": 0.75]]
+        var body: [String: Any] = ["text": text, "model_id": model.rawValue, "voice_settings": ["speed": speed, "stability": 0.5, "similarity_boost": 0.75]]
         body["previous_text"] = before.map { String($0.suffix(300)) }
         body["next_text"] = after.map { String($0.prefix(300)) }
         let (bytes, r) = try await open(try request("https://api.elevenlabs.io/v1/text-to-speech/\(voice)/stream/with-timestamps?output_format=pcm_24000", ["xi-api-key": key], body), "ElevenLabs")

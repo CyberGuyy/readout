@@ -111,6 +111,15 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
 
     let row = [CGRect(x: 0, y: 0, width: 30, height: 16), CGRect(x: 34, y: 1, width: 20, height: 14), CGRect(x: 0, y: 24, width: 50, height: 16)]
     same("words join into lines", MarkerLayer.lines(row), [CGRect(x: 0, y: 0, width: 54, height: 16), row[2]])
+    func saved(_ key: String) -> Voice? { try? JSONDecoder().decode(Voice.self, from: Data(#"{"name":"x","key":"\#(key)","engine":"eleven","note":""}"#.utf8)) }
+    same("a voice saved before it had a model keeps the one it had", [saved("other")?.model, saved(Voice.river)?.model], [.flash, .turbo])
+    let pair: [Voice] = ["Chris", "Adam"].flatMap { n in [Voice.Model.turbo, .flash].map { Voice(engine: .eleven, key: n, name: n, note: "", model: $0) } }
+    same("and one saved with it gets it back", try? JSONDecoder().decode([Voice].self, from: JSONEncoder().encode(pair)), pair)
+    same("voices sort by name, or by model", [1, 2].map { Voice.sorted(pair, by: $0).map { $0.name + " " + $0.modelName } },
+         [["Adam v4 Turbo", "Adam Flash v2.5", "Chris v4 Turbo", "Chris Flash v2.5"], ["Adam v4 Turbo", "Chris v4 Turbo", "Adam Flash v2.5", "Chris Flash v2.5"]])
+    let plan = try? JSONDecoder().decode(Eleven.Plan.self, from: Data(#"{"tier":"creator","character_count":42310,"character_limit":100000,"next_character_count_reset_unix":null}"#.utf8))
+    same("the ElevenLabs plan says what's left", plan?.told, "\(57_690.formatted()) of \(100_000.formatted()) credits left")
+
     if let folder = ProcessInfo.processInfo.environment["READOUT_SHOTS"] { MainActor.assumeIsolated {
         let r = Reader(lingers: true, speed: 1.2); r.choose(.mac)
         for (i, n) in ["voice", "follow", "general"].enumerated() { shoot(SettingsView(reader: r, tab: i), "settings-\(n)", folder) }
@@ -242,7 +251,7 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
         let river = Voice(engine: .eleven, key: Voice.river, name: "River", note: "")
         for line in ["To finish.", "First: restart the server, then open main dot swift."] {
             var pieces: [Snippet] = []
-            try? await Eleven.stream(line, voice: river.key, turbo: river.turbo, speed: 1, before: "Everything passes.", after: "Then you're done.") { pieces.append($0) }
+            try? await Eleven.stream(line, voice: river.key, model: river.model!, speed: 1, before: "Everything passes.", after: "Then you're done.") { pieces.append($0) }
             has("river: \(pieces.reduce(0) { $0 + Double($1.buffer.frameLength) } / 24_000)s in \(pieces.count) pieces, a time for each word", pieces.last?.words?.count == Match.words(line).count)
         }
         r.speed = 1.5; let asked = Date(); start(["River reads this first line.", "And then this one."], river)
