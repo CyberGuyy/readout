@@ -106,7 +106,7 @@ ELEVENLABS_API_KEY=your_key_here
 
 Press **Control + O**, **Return**, then **Control + X**. Quit and reopen the apps. With a key present, **Settings → Voice** fetches your voice list from ElevenLabs.
 
-The model is shown beside each voice’s name. Most voices are listed twice, on **v4 Turbo** and on the older **Flash v2.5**, so you can play both and choose. **Sort by** puts the list in order of name or model. Both cost the same. River, Sarah, Bill, Adam and George are only on v4 Turbo.
+The model is shown beside each voice’s name. ElevenLabs voices come on **v4 Turbo** and on the older **Flash v2.5**. Switch the one you’re using with **Model**, or play both from the list. **Sort by** puts the list in order of name or model. Both cost the same.
 
 Below the list you can see how many credits are left on your plan and when they reset. If your key is restricted, edit it at ElevenLabs and allow **User: Read**.
 
