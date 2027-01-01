@@ -8,14 +8,14 @@ package enum Look {
 }
 
 package struct IconButton: View {
-    let symbol: String, label: String, size: CGFloat, action: () -> Void
+    let symbol: String, label: String, size: CGFloat, room: CGFloat, action: () -> Void
     @State private var over = false
-    package init(symbol: String, label: String, size: CGFloat = 13, action: @escaping () -> Void) { self.symbol = symbol; self.label = label; self.size = size; self.action = action }
+    package init(symbol: String, label: String, size: CGFloat = 13, room: CGFloat = 28, action: @escaping () -> Void) { self.symbol = symbol; self.label = label; self.size = size; self.room = room; self.action = action }
     package var body: some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: size, weight: .semibold))
-                .frame(width: 28, height: 28).contentShape(Rectangle())
-                .background(Circle().fill(.white.opacity(over ? 0.12 : 0)))
+                .frame(width: room, height: room).contentShape(Rectangle())
+                .background(Circle().fill(.white.opacity(over ? 0.16 : 0)))
         }
         .buttonStyle(Press()).foregroundStyle(.white)
         .onHover { over = $0 }.help(label).accessibilityLabel(label)
@@ -38,10 +38,11 @@ package struct PlainButton: View {
     package init(_ label: String, on: Bool = false, action: @escaping () -> Void) { self.label = label; self.on = on; self.action = action }
     package var body: some View {
         Button(action: action) {
-            Text(label).font(.system(size: 13, weight: .semibold)).fixedSize().padding(.horizontal, 12).padding(.vertical, 6)
+            Text(label).font(.system(size: 13, weight: .semibold)).fixedSize().padding(.horizontal, 14).padding(.vertical, 7)
                 .foregroundStyle(on ? Look.ink : .white)
-                .background(Capsule().fill(on ? AnyShapeStyle(Look.accent) : AnyShapeStyle(.white.opacity(over ? 0.18 : 0.11)))).contentShape(Capsule())
-        }.buttonStyle(Press()).onHover { over = $0 }
+                .background(Capsule().fill(on ? AnyShapeStyle(Look.accent) : AnyShapeStyle(.white.opacity(over ? 0.1 : 0)))).contentShape(Capsule())
+                .glassEffect(.regular.interactive(), in: Capsule())
+        }.buttonStyle(.plain).onHover { over = $0 }
     }
 }
 
@@ -70,12 +71,12 @@ package struct Tabs: View {
             ForEach(names.indices, id: \.self) { i in
                 Button { withAnimation(.easeOut(duration: 0.18)) { at = i } } label: {
                     Text(names[i]).font(.system(size: 13, weight: .semibold))
-                        .padding(.horizontal, 16).padding(.vertical, 7)
-                        .background { if at == i { Capsule().fill(.white.opacity(0.18)).matchedGeometryEffect(id: "tab", in: space) } }
+                        .padding(.horizontal, 18).padding(.vertical, 8)
+                        .background { if at == i { Capsule().fill(.white.opacity(0.2)).matchedGeometryEffect(id: "tab", in: space) } }
                         .contentShape(Capsule())
                 }.buttonStyle(.plain).accessibilityAddTraits(at == i ? .isSelected : [])
             }
-        }.padding(3).background(Capsule().fill(.white.opacity(0.07)))
+        }.padding(4).glassEffect(.regular, in: Capsule())
     }
 }
 
@@ -91,7 +92,7 @@ package struct Card<Content: View>: View {
                     line.padding(.horizontal, 16).padding(.vertical, 11)
                 }
             }
-        }.background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.white.opacity(0.06)))
+        }.background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.white.opacity(0.08)))
     }
 }
 
@@ -147,7 +148,7 @@ private struct VoiceRow: View {
             }.buttonStyle(.plain).help(voice.note).accessibilityLabel("Use \(voice.name). \(voice.note)").accessibilityAddTraits(chosen ? .isSelected : [])
         }
         .padding(.leading, 6).padding(.trailing, 14)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.white.opacity(chosen ? 0.13 : over ? 0.07 : 0)))
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.white.opacity(chosen ? 0.13 : over ? 0.07 : 0)))
         .onHover { over = $0 }
     }
 }
@@ -167,7 +168,7 @@ private struct CurrentVoice: View {
                 Text(reader.voice.note.isEmpty ? reader.voice.engine.name : reader.voice.note).font(.system(size: 13)).foregroundStyle(.white.opacity(0.8))
             }.lineLimit(1)
             Spacer(minLength: 12)
-            SpeedStepper(reader: reader).padding(3).background(Capsule().fill(.white.opacity(0.08)))
+            SpeedStepper(reader: reader).padding(4).glassEffect(.regular, in: Capsule())
         }
     }
 }

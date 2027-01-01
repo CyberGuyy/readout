@@ -4,13 +4,13 @@ Two SwiftUI/AppKit menu bar apps on one shared core. README.md has the layout an
 
 - Push every change as soon as it's made: commit it, get it onto `main`, and push to GitHub without asking. Unless told otherwise, "merge" means onto `main` on the public GitHub page, not just the local copy. The repo is public, so read the diff for keys, personal details and client names first.
 - Shared behaviour goes in `VoiceCore`; the apps never copy from each other.
-- Identity: Readout is black and white, solid and dark, in the system font, with a grey marker. Dive Radio is purple; Skydive's saved instructions look for "a purple outline", so its colour and slash commands are an interface.
-- Readout is for people with ADHD, so it must not distract. Its player is one dot and never shows the words: those are on the page, with the marker on them. Nothing moves except the marker, which steps and never slides, and the dot's ring. Controls come out only under the pointer.
+- Identity: Readout is dark Liquid Glass in black and white, like iOS, in the system font, with a grey marker. Glass goes on controls only, darkened enough for white text over a white page. Dive Radio is purple; Skydive's saved instructions look for "a purple outline", so its colour and slash commands are an interface.
+- Readout is for people with ADHD, so it must not distract. Its player is one dot and never shows the words: those are on the page, with the marker on them. Nothing moves except the marker, which steps and never slides, and the dot's ring. Controls flow out of the dot only under the pointer.
 - A voice's tone starts over with every request, and each clip ends in up to 0.7 seconds of silence. So lines are joined into passages (`Script.gather`), and that silence is cut (`Clip.add`). Keep requests few.
 - How things are said has two steps: `Script.aloud` turns layout into sentences, which the marker follows, then `Pronounce` spells them out for the voice only.
 - When David says something sounded wrong, start with the recordings in `~/Library/Application Support/Readout/Recordings`: what was heard, and a text file with the voice, the exact words it was given and any failure. They hold his private messages, so never commit them or quote them in this public repo.
 - Look and feel: full-white text, state shown by fill and shape rather than status text, short fades instead of springs, Reduce Motion respected.
 - `./build.sh` replaces the installed apps and restarts any that were running. `./build.sh test` is silent and leaves them alone; its app part needs T3 Code open on a conversation and shows the dot and marker for a few seconds, so ask before running it while someone is working. The other parts must stay off screen: macOS pushes titled windows back on.
-- `READOUT_SHOTS=<folder>` or `RADIO_SHOTS=<folder>` with `./build.sh test` saves pictures of the UI.
+- `READOUT_SHOTS=<folder>` or `RADIO_SHOTS=<folder>` with `./build.sh test` saves pictures of the UI. Only the window server draws glass, so Readout's need Screen Recording and a window with one pixel on the screen.
 - Keep `signing/`: macOS ties Readout's Accessibility permission to that certificate. Losing it means granting it again.
 - ElevenLabs voices spend real credits. Checks use a few hundred characters a run.

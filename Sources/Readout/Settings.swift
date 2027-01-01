@@ -22,7 +22,7 @@ final class PreviewText: NSView {
         box.lineFragmentPadding = 0
         layout.addTextContainer(box); storage.addLayoutManager(layout)
         wantsLayer = true
-        layer?.addSublayer(marker); layer?.cornerRadius = 14; layer?.masksToBounds = true
+        layer?.addSublayer(marker); layer?.cornerRadius = 22; layer?.masksToBounds = true
     }
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }
@@ -69,7 +69,7 @@ struct LookButton: View {
         Button(action: choose) {
             Text(name).font(.system(size: 14, weight: .semibold)).foregroundStyle(chosen ? Look.ink : .white)
                 .frame(maxWidth: .infinity, minHeight: 40)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(chosen ? AnyShapeStyle(Look.accent) : AnyShapeStyle(.white.opacity(over ? 0.14 : 0.07))))
+                .background(Capsule().fill(chosen ? AnyShapeStyle(Look.accent) : AnyShapeStyle(.white.opacity(over ? 0.14 : 0.07))))
                 .contentShape(Rectangle())
         }
         .buttonStyle(Press()).onHover { over = $0; hover($0) }
@@ -109,7 +109,7 @@ struct SettingsView: View {
         let looks: [MarkerStyle?] = MarkerStyle.allCases + [nil], chosen = follow ? MarkerStyle(rawValue: look) : nil, shown = peek ?? chosen
         return VStack(spacing: 14) {
             VStack(spacing: 12) {
-                MarkerPreview(style: shown).frame(height: PreviewText.height).background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.black.opacity(0.28))).accessibilityHidden(true)
+                MarkerPreview(style: shown).frame(height: PreviewText.height).background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.black.opacity(0.28))).accessibilityHidden(true)
                 Text(shown.told).font(.system(size: 14))
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {

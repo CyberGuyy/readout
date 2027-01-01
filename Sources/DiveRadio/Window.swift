@@ -198,7 +198,7 @@ struct SettingsView: View {
     private var skydive: some View {
         VStack(alignment: .leading, spacing: 16) {
             ScrollView { Text(text).font(.system(size: 13)).lineSpacing(3).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(14) }
-                .frame(height: 210).background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.white.opacity(0.06)))
+                .frame(height: 210).background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.white.opacity(0.08)))
             Card {
                 Line("Teach Skydive to use this", "Paste it in the ChatGPT app: Skydive settings, Custom instructions, Edit.") {
                     PlainButton(copied ? "Copied" : "Copy instructions", on: true) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string); copied = true }
