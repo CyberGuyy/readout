@@ -66,6 +66,8 @@ extension AVAudioPCMBuffer {
     @Published package private(set) var notice: String?   // why it isn't the voice that was asked for
     @Published package private(set) var voices: [Voice] = Voice.kokoro
     @Published package private(set) var voice: Voice
+    @Published package private(set) var plan: Eleven.Plan?      // what's left at ElevenLabs
+    @Published package private(set) var planHidden = false      // the key may speak, but not say what's left
     @Published package private(set) var trying: Voice?    // a voice being sampled in Settings, without choosing it
     @AppStorage package var speed: Double { willSet { objectWillChange.send() } didSet { applySpeed() } }
     @AppStorage("usageMonth") private var usageMonth = ""
@@ -138,6 +140,9 @@ extension AVAudioPCMBuffer {
         if trying == v { stop(); return }
         begin([Passage("The build is done and all the checks pass."), Passage("Should I delete the old backups, or keep them until Friday?")], with: v)
     }
+    package func loadPlan() async {
+        do { plan = try await Eleven.plan(); planHidden = false } catch VoiceError.notAllowed { plan = nil; planHidden = true } catch {}   // offline: keep the last one
+    }
     package func loadVoices() async {
         let eleven = (try? await Eleven.voices()) ?? voices.filter { $0.engine == .eleven }
         voices = Voice.kokoro + eleven + (Grok.key == nil ? [] : Voice.grok) + [.mac]
@@ -175,7 +180,7 @@ extension AVAudioPCMBuffer {
         var parts: [String] = []
         if elevenCredits > 0 { parts.append("\(elevenCredits.formatted()) ElevenLabs credits") }
         if grokCharacters > 0 { parts.append(String(format: "about $%.2f on Grok", Double(grokCharacters) * 15 / 1_000_000)) }
-        return parts.isEmpty ? nil : "Used this month: " + parts.joined(separator: " and ") + "."
+        return parts.isEmpty ? nil : "Used by this app this month: " + parts.joined(separator: " and ") + "."
     }
     private static var month: String { Date().formatted(.iso8601.year().month()) }
 
@@ -368,7 +373,7 @@ extension AVAudioPCMBuffer {
         let text = Pronounce.text(written), count = Match.words(text).count, start = clip.made
         func carried(_ t: [Double]) -> [Double]? { Timing.carry(written, text, t).map { known + $0.map { $0 + start } } }
         var all: [Double]?
-        clip.log.append("  \(v.name) (\(v.engine.name)), made at \(String(format: "%.1f", clip.speed))×, was given:\n" + text.split(separator: "\n").map { "    " + $0 }.joined(separator: "\n"))
+        clip.log.append("  \(v.name) (\(v.engine.name)\(v.engine == .eleven ? " " + v.modelName : "")), made at \(String(format: "%.1f", clip.speed))×, was given:\n" + text.split(separator: "\n").map { "    " + $0 }.joined(separator: "\n"))
         func got(_ p: Snippet) {
             clip.add(p.buffer); elevenCredits += p.credits
             all = p.words
@@ -380,7 +385,7 @@ extension AVAudioPCMBuffer {
         case .mac: got(Snippet(buffer: try await MacVoice.speak(text), words: nil))
         case .eleven:
             let before = before.flatMap { $0.isEmpty ? nil : Pronounce.text(String($0.suffix(400))) }
-            try await Eleven.stream(text, voice: v.key, turbo: v.turbo, speed: clip.speed, before: before, after: next.map { Pronounce.text(String($0.prefix(400))) }, got: got)
+            try await Eleven.stream(text, voice: v.key, model: v.model ?? .flash, speed: clip.speed, before: before, after: next.map { Pronounce.text(String($0.prefix(400))) }, got: got)
         case .grok:
             for part in Kokoro.parts(text) {   // it sends nothing until it has made everything, so the opening goes first
                 got(Snippet(buffer: try await Grok.speak(part, voice: v.key, speed: clip.speed), words: nil))

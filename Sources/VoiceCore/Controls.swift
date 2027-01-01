@@ -137,15 +137,16 @@ private struct VoiceRow: View {
                 Image(systemName: playing ? "stop.fill" : "play.fill").font(.system(size: 11, weight: .bold)).contentTransition(.symbolEffect(.replace))
                     .foregroundStyle(playing ? Look.accent : .white)
                     .frame(width: 32, height: 40).contentShape(Rectangle())
-            }.buttonStyle(Press()).help(playing ? "Stop" : "Hear \(voice.name)").accessibilityLabel(playing ? "Stop" : "Hear \(voice.name)")
+            }.buttonStyle(Press()).help(playing ? "Stop" : "Hear \(voice.name)").accessibilityLabel(playing ? "Stop" : "Hear \(voice.name) \(voice.modelName)")
             Button { reader.choose(voice) } label: {
                 HStack(spacing: 10) {
-                    Text(voice.name).font(.system(size: 14, weight: .semibold)).frame(minWidth: 100, alignment: .leading).layoutPriority(1)
+                    Text(voice.name).font(.system(size: 14, weight: .semibold)).frame(minWidth: 84, alignment: .leading).layoutPriority(1)
+                    Text(voice.modelName).font(.system(size: 13, weight: .medium)).frame(minWidth: voice.engine == .eleven ? 68 : 0, alignment: .leading).layoutPriority(1)
                     Text(voice.note).font(.system(size: 13)).foregroundStyle(.white.opacity(0.8))
                     Spacer(minLength: 0)
                     if chosen { Image(systemName: "checkmark").font(.system(size: 13, weight: .bold)).foregroundStyle(Look.accent) }
                 }.lineLimit(1).frame(minHeight: 40).contentShape(Rectangle())
-            }.buttonStyle(.plain).help(voice.note).accessibilityLabel("Use \(voice.name). \(voice.note)").accessibilityAddTraits(chosen ? .isSelected : [])
+            }.buttonStyle(.plain).help(voice.note).accessibilityLabel("Use \(voice.name) \(voice.modelName). \(voice.note)").accessibilityAddTraits(chosen ? .isSelected : [])
         }
         .padding(.leading, 6).padding(.trailing, 14)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.white.opacity(chosen ? 0.13 : over ? 0.07 : 0)))
@@ -164,7 +165,10 @@ private struct CurrentVoice: View {
                     .foregroundStyle(Look.ink).frame(width: 48, height: 48).background(Circle().fill(Look.accent)).contentShape(Circle())
             }.buttonStyle(Press()).accessibilityLabel(playing ? "Stop" : "Hear \(reader.voice.name)")
             VStack(alignment: .leading, spacing: 2) {
-                Text(reader.voice.name).font(.system(size: 22, weight: .semibold))
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(reader.voice.name).font(.system(size: 22, weight: .semibold))
+                    Text(reader.voice.modelName).font(.system(size: 14, weight: .medium))
+                }
                 Text(reader.voice.note.isEmpty ? reader.voice.engine.name : reader.voice.note).font(.system(size: 13)).foregroundStyle(.white.opacity(0.8))
             }.lineLimit(1)
             Spacer(minLength: 12)
@@ -173,18 +177,43 @@ private struct CurrentVoice: View {
     }
 }
 
+/// What's left of the ElevenLabs plan. The bar fills as it's used.
+private struct PlanLine: View {
+    @ObservedObject var reader: Reader
+    var body: some View {
+        if let plan = reader.plan {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack { Text("ElevenLabs").font(.system(size: 13, weight: .semibold)); Spacer(minLength: 12); Text(plan.told).font(.system(size: 13)).monospacedDigit() }.lineLimit(1)
+                Capsule().fill(.white.opacity(0.16)).frame(height: 5).overlay(alignment: .leading) {
+                    GeometryReader { g in Capsule().fill(Look.accent).frame(width: plan.used > 0 ? max(5, g.size.width * plan.part) : 0) }
+                }
+            }.accessibilityElement(children: .ignore).accessibilityLabel("ElevenLabs, \(plan.told)")
+        } else if reader.planHidden {
+            Line("ElevenLabs limit", "To see it, edit your key and allow User: Read.") {
+                PlainButton("Open keys") { NSWorkspace.shared.open(URL(string: "https://elevenlabs.io/app/developers/api-keys")!) }
+            }
+        }
+    }
+}
+
 package struct VoicePage: View {
     @ObservedObject var reader: Reader
     @State private var place = ScrollPosition(idType: Voice.ID.self)
+    @AppStorage("voiceOrder") private var order = 0
     package init(reader: Reader) { self.reader = reader }
     private static let groups: [(String, Voice.Engine)] = [("Free, on this Mac", .kokoro), ("ElevenLabs", .eleven), ("Grok", .grok), ("Backup", .mac)]
     package var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             CurrentVoice(reader: reader).padding(.horizontal, 24)
+            HStack(spacing: 12) {
+                Text("Sort by").font(.system(size: 13, weight: .semibold))
+                Spacer(minLength: 0)
+                Tabs(Voice.orders, at: $order)
+            }.padding(.horizontal, 24).accessibilityElement(children: .contain).accessibilityLabel("Sort by")
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     ForEach(Self.groups, id: \.0) { title, engine in
-                        let group = reader.voices.filter { $0.engine == engine }
+                        let group = Voice.sorted(reader.voices.filter { $0.engine == engine }, by: order)
                         if !group.isEmpty {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(title).font(.system(size: 13, weight: .semibold)).padding(.leading, 14).padding(.bottom, 4)
@@ -194,14 +223,15 @@ package struct VoicePage: View {
                     }
                 }.scrollTargetLayout().padding(.horizontal, 14).padding(.vertical, 14)
             }
-            .scrollPosition($place).frame(height: 352).background(.black.opacity(0.18))
+            .scrollPosition($place).transaction(value: order) { $0.animation = nil }.frame(height: 312).background(.black.opacity(0.18))
             // Shows the voice in use, once its row is there to go to.
-            .task(id: reader.voices.count) { try? await Task.sleep(for: .milliseconds(80)); place.scrollTo(id: reader.voice.id, anchor: .center) }
+            .task(id: [reader.voices.count, order]) { try? await Task.sleep(for: .milliseconds(80)); place.scrollTo(id: reader.voice.id, anchor: .center) }
+            PlanLine(reader: reader).padding(.horizontal, 24)
             VStack(alignment: .leading, spacing: 8) {
                 if let n = reader.notice { Label(n, systemImage: "exclamationmark.triangle.fill") }
                 Text("Free voices never leave this Mac. ElevenLabs and Grok are sent the words being spoken. " + (reader.usage ?? "")).foregroundStyle(.white.opacity(0.8))
             }.font(.system(size: 13)).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 24)
-        }.padding(.bottom, 22).task { await reader.loadVoices() }
+        }.padding(.bottom, 22).task { await reader.loadVoices() }.task { await reader.loadPlan() }
     }
 }
 
