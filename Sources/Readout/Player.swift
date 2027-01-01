@@ -107,13 +107,19 @@ struct PlayerView: View {
 
     private var dot: some View { Dot(reader: reader, over: source.over).modifier(Glass(shape: Circle())).glassEffectID("dot", in: glass) }
 
-    /// Glass, darkened a little so that white can be read on it over a white page too, with light catching its rim.
+    /// Glass with some light of its own. Clear glass has nothing to bend over a black page, which is most chats. The grey in
+    /// it lifts it there, and darkens it over a white page enough to read white on.
     private struct Glass<S: InsettableShape>: ViewModifier {
         let shape: S
-        var dark = 0.3
+        var dark = 0.0
+        /// Light catches two opposite corners of the rim, as on iOS.
+        private func rim(_ most: Double, _ least: Double) -> LinearGradient {
+            LinearGradient(stops: [.init(color: .white.opacity(most), location: 0), .init(color: .white.opacity(least), location: 0.4), .init(color: .white.opacity(least), location: 0.62), .init(color: .white.opacity(most * 0.7), location: 1)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
         func body(content: Content) -> some View {
-            content.background(Look.ink.opacity(dark), in: shape)
-                .overlay(shape.strokeBorder(LinearGradient(stops: [.init(color: .white.opacity(0.55), location: 0), .init(color: .white.opacity(0.08), location: 0.35), .init(color: .white.opacity(0.05), location: 0.65), .init(color: .white.opacity(0.35), location: 1)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1).allowsHitTesting(false))
+            content
+                .background(LinearGradient(colors: [Color(white: 0.38), Color(white: 0.28)], startPoint: .top, endPoint: .bottom).opacity(0.6 + dark), in: shape)
+                .overlay(shape.strokeBorder(rim(0.85, 0.2), lineWidth: 1).allowsHitTesting(false))
                 .glassEffect(.regular.interactive(), in: shape)
         }
     }
@@ -131,7 +137,7 @@ struct PlayerView: View {
         case .nothing: EmptyView()
         case .message(let m):
             Text(m).font(.system(size: 14, weight: .medium)).lineSpacing(2).frame(width: 236, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, 13).padding(.horizontal, 18).modifier(Glass(shape: RoundedRectangle(cornerRadius: Self.size / 2, style: .continuous), dark: 0.42)).glassEffectID("beside", in: glass)
+                .padding(.vertical, 13).padding(.horizontal, 18).modifier(Glass(shape: RoundedRectangle(cornerRadius: Self.size / 2, style: .continuous), dark: 0.2)).glassEffectID("beside", in: glass)
         case .controls:
             HStack(spacing: 0) {
                 if source.right { skips; SpeedButton(reader: reader); trouble; close } else { close; trouble; SpeedButton(reader: reader); skips }

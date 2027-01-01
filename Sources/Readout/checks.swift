@@ -150,6 +150,9 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
         r.start(["The build is done and every check passes, so it's ready to use.", "One thing needs you.", "Should I delete the old backups, or keep them until Friday?", "They take up nine gigabytes."].map { Passage($0) })
         shoot(PlayerView(reader: r, source: shown) {}, "player-reading", folder, wait: 2.2)
         shown.over = true; shoot(PlayerView(reader: r, source: shown) {}, "player-open", folder, wait: 0.8); shown.over = false
+        shown.over = true
+        shoot(PlayerView(reader: r, source: shown) {}, "player-on-black", folder, wait: 0.5, behind: .black)
+        shown.over = false
         r.pause(); shoot(PlayerView(reader: r, source: shown) {}, "player-paused", folder, wait: 0.8)
         shown.over = true; shoot(PlayerView(reader: r, source: shown) {}, "player-on-white", folder, wait: 0.8, behind: .white); shown.over = false
         r.look(); shoot(PlayerView(reader: r, source: Source()) {}, "player-looking", folder)
@@ -425,7 +428,7 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
     let sky = LinearGradient(colors: [Color(red: 0.16, green: 0.24, blue: 0.42), Color(red: 0.55, green: 0.42, blue: 0.5), Color(red: 0.86, green: 0.55, blue: 0.4)], startPoint: .topLeading, endPoint: .bottomTrailing)
     // Lines of text behind it, so the glass has something to bend.
     let page = VStack(alignment: .leading, spacing: 9) { ForEach(0..<40, id: \.self) { i in Text("The build is done and every check passes, so it's ready to use whenever you are.").font(.system(size: 14)).lineLimit(1).fixedSize().offset(x: -Double(i * 37 % 90)) } }
-    let framed = view.fixedSize().padding(36).background { ZStack { if let behind { behind } else { sky }; page.foregroundStyle(behind == nil ? .white : .black) }.clipped() }
+    let framed = view.fixedSize().padding(36).background { ZStack { if let behind { behind } else { sky }; page.foregroundStyle(behind == .white ? .black : .white) }.clipped() }
     let w = NSWindow(contentRect: NSRect(x: 40, y: 40, width: 540, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
     let v = NSHostingView(rootView: framed); w.contentView = v; w.isReleasedWhenClosed = false
     // One pixel of it is on the screen, in the bottom left corner. Right off the screen, macOS doesn't draw it at all.
