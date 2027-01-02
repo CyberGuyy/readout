@@ -191,20 +191,53 @@ private struct Choice: View {
     }
 }
 
-/// What's left of the ElevenLabs plan. The bar fills as it's used.
+/// What's left of the ElevenLabs plan. The bar shows what's left, and the line in it how much time is: credits past the line will last.
 private struct PlanLine: View {
     @ObservedObject var reader: Reader
     var body: some View {
-        if let plan = reader.plan {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack { Text("ElevenLabs").font(.system(size: 13, weight: .semibold)); Spacer(minLength: 12); Text(plan.told).font(.system(size: 13)).monospacedDigit() }.lineLimit(1)
-                Capsule().fill(.white.opacity(0.16)).frame(height: 5).overlay(alignment: .leading) {
-                    GeometryReader { g in Capsule().fill(Look.accent).frame(width: plan.used > 0 ? max(5, g.size.width * plan.part) : 0) }
-                }
-            }.accessibilityElement(children: .ignore).accessibilityLabel("ElevenLabs, \(plan.told)")
-        } else if reader.planHidden {
-            Line("ElevenLabs limit", "To see it, edit your key and allow User: Read.") {
+        if reader.planHidden {
+            Line("ElevenLabs limit", "Allow User: Read on your key.") {
                 PlainButton("Open keys") { NSWorkspace.shared.open(URL(string: "https://elevenlabs.io/app/developers/api-keys")!) }
+            }.frame(height: Self.height)
+        } else if Eleven.key != nil {   // its place is kept until the answer comes, so the window doesn't grow
+            let plan = reader.plan, resets = plan?.resetDay
+            HStack(spacing: 20) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("ElevenLabs").font(.system(size: 13, weight: .medium))
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(plan?.percent ?? " ").font(.system(size: 24, weight: .semibold)).monospacedDigit()
+                        Text("left").font(.system(size: 13))
+                    }
+                }.lineLimit(1).frame(width: 96, alignment: .leading)
+                PlanBar(left: plan?.left ?? 0, time: plan?.timeLeft()).frame(height: 30).overlay(alignment: .trailing) {
+                    if let resets {
+                        HStack(spacing: 4) { Image(systemName: "arrow.clockwise").font(.system(size: 9, weight: .bold)); Text(resets).font(.system(size: 12, weight: .medium)).monospacedDigit() }
+                            .padding(.horizontal, 7).padding(.vertical, 4).background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.black.opacity(0.72))).padding(.trailing, 5)
+                    }
+                }
+            }.frame(height: Self.height).opacity(plan == nil ? 0 : 1)
+                .accessibilityElement(children: .ignore).accessibilityLabel("ElevenLabs, \(plan?.percent ?? "") left" + (resets.map { ", resets \($0)" } ?? "")).accessibilityHidden(plan == nil)
+        }
+    }
+    private static let height = 48.0
+}
+
+private struct PlanBar: View {
+    let left: Double, time: Double?
+    var body: some View {
+        Canvas { c, size in
+            let all = CGRect(origin: .zero, size: size), full = CGRect(x: 0, y: 0, width: size.width * left, height: size.height)
+            func rounded(_ r: CGRect, _ by: CGFloat) -> Path { Path(roundedRect: r, cornerRadius: by, style: .continuous) }
+            c.clip(to: rounded(all, 7))
+            var lines = Path()
+            for x in stride(from: -size.height, to: size.width, by: 6) { lines.move(to: CGPoint(x: x, y: size.height)); lines.addLine(to: CGPoint(x: x + size.height, y: 0)) }
+            c.stroke(lines, with: .color(.white.opacity(0.22)), lineWidth: 1)
+            func clear(_ p: Path) { var hole = c; hole.blendMode = .clear; hole.fill(p, with: .color(.black)) }
+            if left > 0 { clear(rounded(full, 7)); c.fill(rounded(full, 7), with: .color(Look.accent.opacity(0.3))) }
+            if let time {
+                let x = min(max(5, size.width * time), size.width - 5)
+                clear(Path(CGRect(x: x - 4, y: 0, width: 8, height: size.height)))
+                c.fill(rounded(CGRect(x: x - 1, y: 2, width: 2, height: size.height - 4), 1), with: .color(.white))
             }
         }
     }
@@ -237,10 +270,7 @@ package struct VoicePage: View {
             // Shows the voice in use, once its row is there to go to.
             .task(id: [reader.voices.count, order]) { try? await Task.sleep(for: .milliseconds(80)); place.scrollTo(id: reader.voice.id, anchor: .center) }
             PlanLine(reader: reader).padding(.horizontal, 24)
-            VStack(alignment: .leading, spacing: 8) {
-                if let n = reader.notice { Label(n, systemImage: "exclamationmark.triangle.fill") }
-                Text("Free voices never leave this Mac. ElevenLabs and Grok are sent the words being spoken. " + (reader.usage ?? "")).foregroundStyle(.white.opacity(0.8))
-            }.font(.system(size: 13)).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 24)
+            if let n = reader.notice { Label(n, systemImage: "exclamationmark.triangle.fill").font(.system(size: 13)).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 24) }
         }.padding(.bottom, 22).task { await reader.loadVoices() }.task { await reader.loadPlan() }
     }
 }

@@ -21,8 +21,7 @@ package final class TapeEleven: URLProtocol, @unchecked Sendable, URLSessionData
         file = Self.folder!.appending(path: SHA256.hash(data: Data(request.url!.path.utf8) + sorted).prefix(8).map { String(format: "%02x", $0) }.joined() + ".tape")
         begun = Date()
         if let d = try? Data(contentsOf: file), let t = try? PropertyListDecoder().decode(Tape.self, from: d) {
-            var h = t.headers; h["character-cost"] = "0"
-            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: h)!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: t.headers)!, cacheStoragePolicy: .notAllowed)
             let on = Thread.current.isMainThread ? RunLoop.main : RunLoop.current
             for (i, p) in t.pieces.enumerated() {
                 on.add(Timer(timeInterval: p.at, repeats: false) { [self] _ in
