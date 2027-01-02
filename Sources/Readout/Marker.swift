@@ -49,8 +49,8 @@ final class MarkerLayer: CALayer {
         for l in [dim, wide, word] { l.opacity = 0 }
     }
 
-    /// The mark steps from word to word and never slides. `still` skips the fades too.
-    func show(_ s: MarkerShape, _ style: MarkerStyle, still: Bool = false) {
+    /// The mark steps from word to word and never slides. `moving` is while the page scrolls, and `still` skips every fade.
+    func show(_ s: MarkerShape, _ style: MarkerStyle, moving: Bool = false, still: Bool = false) {
         guard s.words.indices.contains(s.at) else { clear(); return }
         if let last, last.shape == s, last.style == style { return }
         let now = s.words[s.at]
@@ -102,7 +102,7 @@ final class MarkerLayer: CALayer {
             // Tall enough for wrapped lines to join up, narrow enough to leave the next sentence dim.
             let lit = Self.lines(s.words).map { $0.insetBy(dx: -4, dy: -$0.height * 0.3) }
             let path = hole(lit, s.window)
-            if !still, dim.opacity > 0, dim.path != path { let fade = CATransition(); fade.type = .fade; fade.duration = 0.2; dim.add(fade, forKey: "fade") }
+            if !still, !moving, dim.opacity > 0, dim.path != path { let fade = CATransition(); fade.type = .fade; fade.duration = 0.2; dim.add(fade, forKey: "fade") }
             set(dim, path, .black.withAlphaComponent(0.55))
             set(wide, nil, color)
             set(word, rounded([bar], 1.5), color)

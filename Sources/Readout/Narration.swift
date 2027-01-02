@@ -9,7 +9,7 @@ struct Narration {
 
     init() {}
     init(_ blocks: [Block]) {
-        let blocks = blocks.filter { $0.text.range(of: #"^\s*(\d{1,2}[/.]\d{1,2}([/.]\d{2,4})?,?\s+)?\d{1,2}:\d{2}(\s?[AaPp][Mm])?\s*$"#, options: .regularExpression) == nil }   // message timestamps
+        let blocks = blocks.filter { !Self.isTimestamp($0.text) }
         var lines: [(text: String, kind: Kind)] = [], places: [Spot?] = [], total = 0
         for l in Script.aloud(blocks.map { ($0.text, $0.kind) }) {
             total += l.text.count
@@ -19,6 +19,11 @@ struct Narration {
         passages = Script.gather(lines)
         var rest = places[...]
         spots = passages.map { p in let mine = rest.prefix(Match.words(p.text).count); rest = rest.dropFirst(mine.count); return Array(mine) }
+    }
+
+    /// When a message was sent, which chat apps put under it: "14:02", "yesterday at 0:48", "1/3 2:02 PM".
+    static func isTimestamp(_ s: String) -> Bool {
+        s.range(of: #"^\s*((today|yesterday)(,|\s+at)?\s+|\d{1,4}[/.\-]\s?\d{1,2}([/.\-]\s?\d{2,4}|\.)?,?\s+)?\d{1,2}:\d{2}(:\d{2})?(\s?[ap]\.?m\.?)?\s*$"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     /// The sentence around a word, as places on screen. Nil when any of it can't be placed.

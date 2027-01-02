@@ -40,6 +40,7 @@ struct Cue { let words: [Spot]; let at: Int; let paused: Bool; var spot: Spot { 
     private var busy = false, round = 0
     private var following = true            // false once you scroll away, until the words are back in view
     private var scrolledTo: AXUIElement?
+    private var cue: Cue?, found: Found?, drift = Drift()
     private(set) var rect: CGRect?          // where the marker is, and on which word, for the checks
     private(set) var spot: Spot?
     var anywhere = false                    // checks run without the app in front
@@ -55,35 +56,67 @@ struct Cue { let words: [Spot]; let at: Int; let paused: Bool; var spot: Spot { 
         let view = FromTheTop(); view.wantsLayer = true; panel.contentView = view
         view.layer?.addSublayer(marker)
         NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
-            if abs(e.scrollingDeltaY) > 1 { MainActor.assumeIsolated { self?.following = false } }
+            guard let c = e.cgEvent, !e.modifierFlags.contains(.control) else { return }   // ⌃ zooms
+            // The same sums Chrome does: points from a trackpad, 40 to a line from a wheel.
+            let fine = e.hasPreciseScrollingDeltas, by = fine ? Double(c.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)) : e.deltaY * 40
+            MainActor.assumeIsolated { self?.scrolled(by, eased: !fine, at: c.location) }
         }
     }
 
     func begin(_ app: NSRunningApplication, composer: AXUIElement?) {
-        self.app = app; self.composer = composer; following = true; scrolledTo = nil
+        self.app = app; self.composer = composer; following = true; scrolledTo = nil; found = nil
     }
 
     /// Called many times a second while reading, so the marker also keeps up with scrolling and moving windows.
     func show(_ cue: Cue?) {
         guard let cue, let app, Self.on, anywhere || NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { hide(); return }
-        if busy { return }
+        self.cue = cue
+        look()
+    }
+
+    /// The page moved under a pointer at `p`. The marker goes with it straight away, without waiting for the app to say so.
+    func scrolled(_ by: Double, eased: Bool = false, at p: CGPoint) {
+        if abs(by) > 1 { following = false }
+        guard by != 0, cue != nil, let found, found.view.contains(p) else { return }
+        drift.scroll(by, eased: eased, at: Self.now)
+        place(found)
+        look()
+    }
+
+    private static var now: Double { ProcessInfo.processInfo.systemUptime }
+
+    /// Asks the app where the words are.
+    private func look() {
+        guard !busy, let cue else { return }
         busy = true
-        let now = round, composer = composer, style = style ?? .chosen
+        let now = round, composer = composer, style = style ?? .chosen, last = found
         queue.async {
-            let found = Self.find(cue, composer, sentence: style != .box && style != .underline)
+            let found = Self.find(cue, composer, last, sentence: style != .box && style != .underline)
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 self.busy = false
                 guard now == self.round else { return }
-                if let found { self.following = true; self.scrolledTo = nil; self.spot = cue.spot; self.draw(found, style) } else {
-                    self.rect = nil; self.marker.clear()
-                    // One nudge per paragraph, and never against your own scrolling.
-                    if self.following, !cue.paused, self.scrolledTo.map({ !CFEqual($0, cue.spot.element) }) ?? true {
-                        self.scrolledTo = cue.spot.element
-                        self.queue.async { AXUIElementPerformAction(cue.spot.element, "AXScrollToVisible" as CFString) }
-                    }
+                if let found {
+                    if found.cue.spot != last?.cue.spot { if let was = found.was { self.drift.carry(found.y - was) } else { self.drift = Drift(found.y) } }
+                    self.drift.report(found.y, at: Self.now)
                 }
+                self.found = found
+                self.place(found)
             } }
         }
+    }
+
+    /// Puts the marker where the words are by now.
+    private func place(_ found: Found?) {
+        let moving = drift.moving(Self.now)
+        if let found, let shape = found.shape(moving ? drift.y - found.y : 0, moving) {
+            if !moving { following = true; scrolledTo = nil }
+            spot = found.cue.spot; draw(shape, style ?? .chosen, moving: moving); return
+        }
+        rect = nil; marker.clear()
+        // One nudge per paragraph, and never against your own scrolling.
+        guard let cue = found?.cue ?? cue, following, !moving, !cue.paused, scrolledTo.map({ !CFEqual($0, cue.spot.element) }) ?? true else { return }
+        scrolledTo = cue.spot.element
+        queue.async { AXUIElementPerformAction(cue.spot.element, "AXScrollToVisible" as CFString) }
     }
 
     /// Where the drawing really ends up on screen, counted from the top, for the checks.
@@ -95,7 +128,7 @@ struct Cue { let words: [Spot]; let at: Int; let paused: Bool; var spot: Spot { 
     }
 
     func hide() {
-        round += 1; busy = false; rect = nil; marker.clear()
+        round += 1; busy = false; cue = nil; found = nil; rect = nil; marker.clear()
         guard panel.isVisible else { return }
         let now = round   // let it fade before the window goes
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in if let self, self.round == now { self.panel.orderOut(nil) } }
@@ -121,27 +154,64 @@ struct Cue { let words: [Spot]; let at: Int; let paused: Bool; var spot: Spot { 
         return r.width > 1 && r.height > 1 ? r : nil
     }
 
-    /// Nil when the word being said can't be seen right now.
-    nonisolated private static func find(_ cue: Cue, _ composer: AXUIElement?, sentence: Bool) -> MarkerShape? {
-        guard let here = visible(cue.spot.element, composer) else { return nil }
-        if cue.spot.range == nil { return MarkerShape(words: [here.seen], at: 0, exact: false, picture: true, window: here.window, paused: cue.paused) }
-        // Chrome only knows where whole paragraphs are.
-        guard let word = bounds(cue.spot) else { return MarkerShape(words: [here.seen], at: 0, exact: false, window: here.window, paused: cue.paused) }
-        guard word.midY > here.seen.minY, word.midY < here.seen.maxY else { return nil }
-        var rects = [word], at = 0
-        if sentence {
-            rects = []
-            var known: [(AXUIElement, CGRect?)] = []
-            for (i, s) in cue.words.enumerated() {
-                if i == cue.at { at = rects.count; rects.append(word); continue }
-                if !known.contains(where: { CFEqual($0.0, s.element) }) { known.append((s.element, visible(s.element, composer)?.seen)) }
-                if let seen = known.first(where: { CFEqual($0.0, s.element) })?.1, let r = bounds(s), r.midY > seen.minY, r.midY < seen.maxY { rects.append(r) }
-            }
+    /// What the app said: where the words are, whether or not they can be seen.
+    private struct Found {
+        let cue: Cue, y: Double, was: Double?       // the word's top, and by the same telling that of the word before it
+        let words: [(rect: CGRect, seen: Bool)], at: Int
+        let exact: Bool, window: CGRect, view: CGRect, scroller: AXUIElement?
+
+        /// Nil when the word being said can't be seen. What the app says about that is out of date while the page moves.
+        func shape(_ dy: Double, _ moving: Bool) -> MarkerShape? {
+            if !exact, moving { return nil }        // a paragraph's frame stops at the edge of the page, so there's no telling
+            func shown(_ w: (rect: CGRect, seen: Bool)) -> Bool { (moving || w.seen) && w.rect.midY + dy > view.minY && w.rect.midY + dy < view.maxY }
+            guard shown(words[at]) else { return nil }
+            return MarkerShape(words: words.filter(shown).map { $0.rect.offsetBy(dx: 0, dy: dy) }, at: words[..<at].filter(shown).count,
+                               exact: exact, picture: cue.spot.range == nil, window: window, paused: cue.paused)
         }
-        return MarkerShape(words: rects, at: at, window: here.window, paused: cue.paused)
     }
 
-    private func draw(_ found: MarkerShape, _ style: MarkerStyle) {
+    /// The part of the window a text scrolls in.
+    nonisolated private static func scroller(_ e: AXUIElement) -> AXUIElement? {
+        var up = e, best: (rank: Int, element: AXUIElement)?
+        for _ in 0..<80 {
+            guard let parent = AX.element(up, "AXParent") else { break }
+            up = parent
+            let role = AX.attr(up, "AXRole") as? String
+            if role == "AXWindow" { break }
+            let rank = AX.attr(up, "AXDescription") as? String == "Conversation" ? 4 : AX.attr(up, "AXSubrole") as? String == "AXLandmarkMain" ? 3 : role == "AXScrollArea" ? 2 : role == "AXWebArea" ? 1 : 0
+            // A page inside a page moves with the outer one.
+            if rank > 0, rank > best?.rank ?? 0 || (rank == 1 && best?.rank == 1) { best = (rank, up) }
+        }
+        return best?.element
+    }
+
+    nonisolated private static func find(_ cue: Cue, _ composer: AXUIElement?, _ last: Found?, sentence: Bool) -> Found? {
+        let spot = cue.spot, here = visible(spot.element, composer)
+        let scroller = last.flatMap { CFEqual($0.cue.spot.element, spot.element) ? $0.scroller : nil } ?? scroller(spot.element)
+        let window = here?.window ?? AX.element(spot.element, "AXWindow").flatMap(AX.frame) ?? .null
+        var view = window.isNull ? CGRect.infinite : window
+        if let f = scroller.flatMap(AX.frame), f.height > 1 { view = view.intersection(f) }
+        if let f = composer.flatMap(AX.frame), f.height > 1, f.minX < view.maxX, f.maxX > view.minX, f.minY > view.minY { view.size.height = min(view.height, f.minY - 14 - view.minY) }
+        // Chrome only knows where whole paragraphs are.
+        guard let word = bounds(spot) else {
+            return here.map { Found(cue: cue, y: $0.seen.minY, was: nil, words: [($0.seen, true)], at: 0, exact: false, window: window, view: view, scroller: scroller) }
+        }
+        func seen(_ r: CGRect, _ part: CGRect?) -> Bool { part.map { r.midY > $0.minY && r.midY < $0.maxY } ?? false }
+        var words = [(rect: word, seen: seen(word, here?.seen))], at = 0
+        if sentence {
+            words = []
+            var known: [(AXUIElement, CGRect?)] = [(spot.element, here?.seen)]
+            for (i, s) in cue.words.enumerated() {
+                if i == cue.at { at = words.count; words.append((word, seen(word, here?.seen))); continue }
+                if !known.contains(where: { CFEqual($0.0, s.element) }) { known.append((s.element, visible(s.element, composer)?.seen)) }
+                if let r = bounds(s) { words.append((r, seen(r, known.first { CFEqual($0.0, s.element) }?.1))) }
+            }
+        }
+        let was = last.flatMap { $0.exact && $0.cue.spot != spot ? bounds($0.cue.spot).map { Double($0.minY) } : nil }
+        return Found(cue: cue, y: word.minY, was: was, words: words, at: at, exact: true, window: window, view: view, scroller: scroller)
+    }
+
+    private func draw(_ found: MarkerShape, _ style: MarkerStyle, moving: Bool) {
         guard let main = NSScreen.screens.first else { return }
         let w = found.words[found.at]
         // Accessibility counts down from the top of the main screen; windows count up from the bottom.
@@ -153,7 +223,7 @@ struct Cue { let words: [Spot]; let at: Int; let paused: Bool; var spot: Spot { 
         var shape = found
         shape.words = found.words.map { $0.offsetBy(dx: dx, dy: dy) }
         shape.window = found.window.isNull ? .zero : found.window.offsetBy(dx: dx, dy: dy)
-        marker.show(shape, style, still: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        marker.show(shape, style, moving: moving, still: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 }
 
