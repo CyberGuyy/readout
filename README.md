@@ -51,7 +51,7 @@ The player is one small dot, and its ring shows how far along it is. Click it to
 
 To read from a different word, hold **Option** while Readout is active and click the word. In a chat, that works on older messages too.
 
-Readout marks each word in the original window if the app tells it where they are. Some apps only give it the paragraph. Selections and text recognised from pictures are read without a marker. Change the marker or turn it off in **Settings → Follow along**.
+Readout marks each word in the original window if the app tells it where they are. Some apps only give it the paragraph. The marker moves with the page as you scroll. Selections and text recognised from pictures are read without a marker. Change the marker or turn it off in **Settings → Follow along**.
 
 Readout says what the layout shows. “2. Margin” becomes “Number two: Margin”, a list of short items becomes one sentence, and table cells are read with their column names. Pictures are announced as “Image 1” with their caption, and the marker goes round the picture. In T3 Code it also reads a page the agent made for the reply.
 

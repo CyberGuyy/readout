@@ -52,6 +52,8 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
     same("nothing lost", parts.joined(separator: " "), long)
 
     same("timestamps skipped", clips([Block(kind: .text, text: "Done."), Block(kind: .text, text: "21:32"), Block(kind: .text, text: "22/12 21:48")]), ["Done."])
+    same("however the chat writes them", ["yesterday at 0:48", "Yesterday at 2:02\u{202F}PM", "1/3 14:02", "12/22/2026 2:02 PM", "22.12. 14:02", "2026-12-22 14:02"].filter { !Narration.isTimestamp($0) }, [])
+    same("but not words with a time in them", ["Yesterday at 0:48 it broke", "Lunch at 12:30", "1/3", "3.14", "2026-12-22"].filter(Narration.isTimestamp), [])
 
     // Said the way a person would read the page out
     func said(_ b: (Kind, String)...) -> [String] { clips(b.map { Block(kind: $0.0, text: $0.1) }).flatMap { $0.components(separatedBy: "\n") } }
@@ -108,6 +110,26 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
     let chatty = Node(role: "AXWindow", children: [Node(role: "AXGroup", desc: "Conversation", children: [g([speaker("T3 Code"), line("The older reply.", 0)]), g([speaker("T3 Code"), line("The newer reply.", 1)])])])
     same("an older message can be picked", Pick.around(chatty, el[0])?.map(\.text), ["The older reply."])
     same("outside a chat it's from there on", Pick.around(Node(role: "AXWindow", children: [g([line("One.", 0)]), g([line("Two.", 1)]), g([line("Three.", 2)])]), el[1])?.map(\.text), ["Two.", "Three."])
+
+    // A page flicked up and down like T3 Code's: it says where a word is every half a second, exactly, and stops at its end.
+    func flicked(end: Double, in view: Bool = true) -> [Double] {   // how far out the marker is, 120 times a second
+        var d = Drift(400), y = 400.0, said = 400.0, next = 0.0, out: [Double] = []
+        d.report(400, at: 9)
+        for i in 0..<720 {
+            let t = Double(i) / 120, k = t.truncatingRemainder(dividingBy: 2), by = k < 0.9 ? ((Int(t / 2) % 2 == 0 ? -12 : 12) * exp(-k * 3)).rounded() : 0
+            if by != 0 { d.scroll(by, at: 10 + t); if view { y = max(y + by, end) } }
+            if t >= next, y != said { said = y; next = t + 0.515 }
+            if i % 2 == 0 { d.report(said, at: 10 + t + 0.004) }
+            out.append(abs(d.y - y))
+        }
+        return out
+    }
+    let free = flicked(end: -9999), ended = flicked(end: 200), elsewhere = flicked(end: 0, in: false)
+    has("the marker stays on the word while the page scrolls (\(free.max()!) at most)", free.max()! <= 1)
+    has("stops with the page at its end, and knows where that is from then on (\(ended.suffix(480).max()!) at most)", ended.suffix(480).max()! <= 1 && ended[200] == 0)
+    has("and lets go of a page that isn't moving, each way (\(elsewhere.filter { $0 > 8 }.count) frames)", elsewhere.filter { $0 > 8 }.count < 160 && elsewhere.last! == 0)
+    var carried = Drift(100); carried.scroll(-30, at: 1); carried.carry(50); carried.report(150, at: 1.01); same("the next word is found where the page has got to", carried.y, 120)
+    carried.report(120, at: 1.02); same("and it stays there once the app says so", carried.y, 120)
 
     let row = [CGRect(x: 0, y: 0, width: 30, height: 16), CGRect(x: 34, y: 1, width: 20, height: 14), CGRect(x: 0, y: 24, width: 50, height: 16)]
     same("words join into lines", MarkerLayer.lines(row), [CGRect(x: 0, y: 0, width: 54, height: 16), row[2]])
