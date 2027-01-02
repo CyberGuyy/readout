@@ -70,9 +70,6 @@ extension AVAudioPCMBuffer {
     @Published package private(set) var planHidden = false      // the key may speak, but not say what's left
     @Published package private(set) var trying: Voice?    // a voice being sampled in Settings, without choosing it
     @AppStorage package var speed: Double { willSet { objectWillChange.send() } didSet { applySpeed() } }
-    @AppStorage("usageMonth") private var usageMonth = ""
-    @AppStorage("usageGrok") private var grokCharacters = 0
-    @AppStorage("usageEleven") private var elevenCredits = 0
 
     package var talking: (Bool) -> Void = { _ in }
     package var heard: () -> Void = {}                    // many times a second while there's a word to follow, and once when there isn't
@@ -174,15 +171,6 @@ extension AVAudioPCMBuffer {
         }
         rest = w; DispatchQueue.main.asyncAfter(deadline: .now() + quiet, execute: w)
     }
-
-    package var usage: String? {
-        guard usageMonth == Self.month else { return nil }
-        var parts: [String] = []
-        if elevenCredits > 0 { parts.append("\(elevenCredits.formatted()) ElevenLabs credits") }
-        if grokCharacters > 0 { parts.append(String(format: "about $%.2f on Grok", Double(grokCharacters) * 15 / 1_000_000)) }
-        return parts.isEmpty ? nil : "Used by this app this month: " + parts.joined(separator: " and ") + "."
-    }
-    private static var month: String { Date().formatted(.iso8601.year().month()) }
 
     // MARK: Controls
 
@@ -375,11 +363,10 @@ extension AVAudioPCMBuffer {
         var all: [Double]?
         clip.log.append("  \(v.name) (\(v.engine.name)\(v.engine == .eleven ? " " + v.modelName : "")), made at \(String(format: "%.1f", clip.speed))×, was given:\n" + text.split(separator: "\n").map { "    " + $0 }.joined(separator: "\n"))
         func got(_ p: Snippet) {
-            clip.add(p.buffer); elevenCredits += p.credits
+            clip.add(p.buffer)
             all = p.words
             clip.times = p.words.flatMap { carried($0 + Array(repeating: .infinity, count: max(0, count - $0.count))) }
         }
-        if usageMonth != Self.month { usageMonth = Self.month; grokCharacters = 0; elevenCredits = 0 }
         switch v.engine {
         case .kokoro: try await Kokoro.shared.stream(text, voice: v.key, speed: clip.speed, got: got)
         case .mac: got(Snippet(buffer: try await MacVoice.speak(text), words: nil))
@@ -389,7 +376,6 @@ extension AVAudioPCMBuffer {
         case .grok:
             for part in Kokoro.parts(text) {   // it sends nothing until it has made everything, so the opening goes first
                 got(Snippet(buffer: try await Grok.speak(part, voice: v.key, speed: clip.speed), words: nil))
-                grokCharacters += part.count
             }
         }
         try Task.checkCancellation()

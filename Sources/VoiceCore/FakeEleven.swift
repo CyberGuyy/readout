@@ -15,7 +15,7 @@ package final class FakeEleven: URLProtocol, @unchecked Sendable {
         if let s = request.httpBodyStream { s.open(); var b = [UInt8](repeating: 0, count: 4096); while case let n = s.read(&b, maxLength: 4096), n > 0 { body.append(contentsOf: b[..<n]) } } else { body = request.httpBody ?? Data() }
         let text = Array(((try? JSONSerialization.jsonObject(with: body)) as? [String: Any])?["text"] as? String ?? "").map(String.init), path = request.url!.path
         let known = !path.contains("no-such-voice")
-        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: known ? 200 : 404, httpVersion: nil, headerFields: ["character-cost": "0"])!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: known ? 200 : 404, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
         guard known else { client?.urlProtocolDidFinishLoading(self); return }
         let tail = path.contains("trails") ? [UInt8](repeating: 0, count: 48_000) : []   // a second of nothing
         let hum = (0..<Int(Double(text.count) * Self.perLetter * 24_000)).flatMap { i -> [UInt8] in let v = UInt16(bitPattern: Int16(sin(Double(i) * 0.06) * 6000)); return [UInt8(v & 255), UInt8(v >> 8)] } + tail

@@ -118,8 +118,8 @@ private func off(_ n: Node) -> Node { n.frame.size.height = 0; n.children.forEac
     same("voices sort by name, or by model", [1, 2].map { Voice.sorted(pair, by: $0).map { $0.name + " " + $0.modelName } },
          [["Adam v4 Turbo", "Adam Flash v2.5", "Chris v4 Turbo", "Chris Flash v2.5"], ["Adam v4 Turbo", "Chris v4 Turbo", "Adam Flash v2.5", "Chris Flash v2.5"]])
     same("any ElevenLabs voice can change model, and no other", [Voice(engine: .eleven, key: Voice.bill, name: "Bill", note: ""), .standard, .mac].map { $0.onEachModel.map(\.modelName) }, [["v4 Turbo", "Flash v2.5"], ["Kokoro"], ["macOS"]])
-    let plan = try? JSONDecoder().decode(Eleven.Plan.self, from: Data(#"{"tier":"creator","character_count":42310,"character_limit":100000,"next_character_count_reset_unix":null}"#.utf8))
-    same("the ElevenLabs plan says what's left", plan?.told, "\(57_690.formatted()) of \(100_000.formatted()) credits left")
+    let plan = try? JSONDecoder().decode(Eleven.Plan.self, from: Data(#"{"tier":"creator","character_count":42310,"character_limit":100000,"next_character_count_reset_unix":1800000000,"character_refresh_period":"monthly_period"}"#.utf8))
+    same("the ElevenLabs plan says how much is left, and how much time", [plan?.left, plan?.timeLeft(Date(timeIntervalSince1970: 1_800_000_000 - 31 * 43_200))], [0.5769, 0.5])
 
     if let folder = ProcessInfo.processInfo.environment["READOUT_SHOTS"] { MainActor.assumeIsolated {
         let r = Reader(lingers: true, speed: 1.2); r.choose(.mac)

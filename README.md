@@ -108,7 +108,7 @@ Press **Control + O**, **Return**, then **Control + X**. Quit and reopen the app
 
 The model is shown beside each voice’s name. ElevenLabs voices come on **v4 Turbo** and on the older **Flash v2.5**. Switch the one you’re using with **Model**, or play both from the list. **Sort by** puts the list in order of name or model. Both cost the same.
 
-Below the list you can see how many credits are left on your plan and when they reset. If your key is restricted, edit it at ElevenLabs and allow **User: Read**.
+Below the list you can see how much of your plan is left and when it resets. The white line is how much of the time is left: if the bar reaches past it, your credits will last. If your key is restricted, edit it at ElevenLabs and allow **User: Read**.
 
 ### Grok
 

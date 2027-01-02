@@ -92,7 +92,6 @@ package let audioFormat = AVAudioFormat(standardFormatWithSampleRate: 24_000, ch
 package struct Snippet: @unchecked Sendable {
     package let buffer: AVAudioPCMBuffer
     package let words: [Double]?   // when each word so far starts, counted from the start of the clip
-    package var credits = 0
 }
 
 package func pcm16(_ data: Data, least: Int = 200) -> AVAudioPCMBuffer? {
@@ -234,11 +233,17 @@ package enum Eleven {
 
     /// How much of the plan is used, by everything on the account and not only these apps.
     package struct Plan: Decodable, Equatable {
-        package let used: Int, limit: Int, resets: Double?
-        private enum CodingKeys: String, CodingKey { case used = "character_count", limit = "character_limit", resets = "next_character_count_reset_unix" }
-        var part: Double { limit > 0 ? min(1, max(0, Double(used) / Double(limit))) : 1 }
-        package var told: String {
-            "\(max(0, limit - used).formatted()) of \(limit.formatted()) credits left" + (resets.map { ", back to full on " + Date(timeIntervalSince1970: $0).formatted(.dateTime.day().month(.wide)) } ?? "")
+        let used: Int, limit: Int, resets: Double?, every: String?
+        private enum CodingKeys: String, CodingKey { case used = "character_count", limit = "character_limit", resets = "next_character_count_reset_unix", every = "character_refresh_period" }
+        package var left: Double { limit > 0 ? min(1, max(0, 1 - Double(used) / Double(limit))) : 0 }
+        var percent: String { "\(Int(left * 100))%" }
+        var resetDay: String? { resets.map { Date(timeIntervalSince1970: $0).formatted(.dateTime.day().month()) } }
+        /// How much of the time until the reset is left. More credits left than time means they'll last.
+        package func timeLeft(_ now: Date = Date()) -> Double? {
+            guard let resets, let months = ["monthly_period": 1, "3_month_period": 3, "6_month_period": 6, "annual_period": 12][every ?? ""] else { return nil }
+            let end = Date(timeIntervalSince1970: resets)
+            guard let start = Calendar.current.date(byAdding: .month, value: -months, to: end) else { return nil }
+            return min(1, max(0, end.timeIntervalSince(now) / end.timeIntervalSince(start)))
         }
     }
     static func plan() async throws -> Plan? {
@@ -266,8 +271,7 @@ package enum Eleven {
         var body: [String: Any] = ["text": text, "model_id": model.rawValue, "voice_settings": ["speed": speed, "stability": 0.5, "similarity_boost": 0.75]]
         body["previous_text"] = before.map { String($0.suffix(300)) }
         body["next_text"] = after.map { String($0.prefix(300)) }
-        let (bytes, r) = try await open(try request("https://api.elevenlabs.io/v1/text-to-speech/\(voice)/stream/with-timestamps?output_format=pcm_24000", ["xi-api-key": key], body), "ElevenLabs")
-        var credits = Int(r.value(forHTTPHeaderField: "character-cost") ?? "") ?? 0
+        let (bytes, _) = try await open(try request("https://api.elevenlabs.io/v1/text-to-speech/\(voice)/stream/with-timestamps?output_format=pcm_24000", ["xi-api-key": key], body), "ElevenLabs")
         var line = Data(), sound = Data(), frames = 0, characters: [String] = [], starts: [Double] = []
         func take() async throws {
             defer { line.removeAll(keepingCapacity: true) }
@@ -280,8 +284,7 @@ package enum Eleven {
             guard let b = pcm16(Data(sound.prefix(whole)), least: 0) else { return }
             sound = Data(sound.dropFirst(whole)); frames += Int(b.frameLength)
             try Task.checkCancellation()
-            await got(Snippet(buffer: b, words: Timing.letters(text, characters, starts, partly: true), credits: credits))
-            credits = 0
+            await got(Snippet(buffer: b, words: Timing.letters(text, characters, starts, partly: true)))
         }
         for try await b in bytes { if b == UInt8(ascii: "\n") { try await take() } else { line.append(b) } }   // one piece per line
         try await take()
